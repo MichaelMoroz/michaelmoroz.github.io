@@ -2,38 +2,41 @@
 // Each has up to LAYERS texels. A window of 8 x 9 bits, 24 in each of xyz. w = its first square and what one bit stands for: 1, 2, 4 or 8 squares a side.
 // Or a linear function: xyz = how dense the light is in the middle for red, green, blue, w < 0: how it changes aside and with the depth, as a part
 
-// 5 points of a voxel at one depth, from the middle. Not where the corners of a flat mesh are
-const vec4 PX = vec4(-.57, .57, -.57, .57), PY = vec4(-.49, -.49, .49, .49);
-const vec2 PM = vec2(.13, .07);
+// 16 points of a voxel at one depth, from the middle. Tilted, so that they are not on the edges of a flat mesh
+const vec4 GX = vec4(-.75, -.25, .25, .75), GY = .11*GX;
 
-// How dense the light of a triangle is at these points, 0 outside. z = density in the corners, times the area
-void addTriangle(vec2 a, vec2 b, vec2 c, vec3 z, vec3 color, inout vec4 r, inout float m, inout vec3 all)
+// How dense the light of a triangle is at these points, 0 outside. z = density in the corners, it is scaled so that no light gets lost
+void addTriangle(vec2 a, vec2 b, vec2 c, vec3 z, vec3 color, inout mat4 r, inout vec3 all)
 {
-    float area = cross2d(b - a, c - a), s = sign(area);
-    vec4 u = s*((b.x - PX)*(c.y - PY) - (b.y - PY)*(c.x - PX)), v = s*((c.x - PX)*(a.y - PY) - (c.y - PY)*(a.x - PX)), w = s*area - u - v;
-    u = step(0.0, min(u, min(v, w)))*(u*z.x + v*z.y + w*z.z)/max(s*area, 1e-6);
-    r += u;
-    all += dot(u, vec4(.125))*color;
-    vec3 k = s*vec3(cross2d(b - PM, c - PM), cross2d(c - PM, a - PM), 0);
-    k.z = s*area - k.x - k.y;
-    m += step(0.0, min(k.x, min(k.y, k.z)))*dot(k, z)/max(s*area, 1e-6);
+    float area = cross2d(b - a, c - a), s = sign(area), sum = 0.0;
+    if(any(lessThan(max(a, max(b, c)), vec2(-.84))) || any(greaterThan(min(a, min(b, c)), vec2(.84)))) return;
+    area = max(s*area, 1e-6);
+    z *= 12.0/(float(WIDE*WIDE)*area*(z.x + z.y + z.z));
+    loop(i, 4)
+    {
+        vec4 px = GX + GY[i], py = GX[i] - GY, u = s*((b.x - px)*(c.y - py) - (b.y - py)*(c.x - px)), v = s*((c.x - px)*(a.y - py) - (c.y - py)*(a.x - px)), w = area - u - v;
+        u = step(0.0, min(u, min(v, w)))*(u*z.x + v*z.y + w*z.z)/area;
+        r[i] += u;
+        sum += dot(u, vec4(1.0/32.0));
+    }
+    all += sum*color;
 }
 
-// The density at the 5 points of two depths, as a linear function. False if it is not one: more than most is left
-bool fit(vec4 r0, vec4 r1, vec2 m, float most, out vec4 o)
+// The linear function that is closest to the density at the 16 points of two depths
+vec4 fit(mat4 r0, mat4 r1, vec3 color)
 {
-    float y0 = dot(r0, vec4(.25)), y1 = dot(r1, vec4(.25)), y = .5*(y0 + y1), k = (y1 - y0)/max(y, 1e-6);
-    vec4 r = .125*(r0 + r1);
-    vec2 g = vec2(dot(r, PX), dot(r, PY))/vec2(PX.w*PX.w, PY.w*PY.w);
-    vec4 rest = max(abs(r0 - y0 - PX*g.x - PY*g.y), abs(r1 - y1 - PX*g.x - PY*g.y));
-    vec2 mid = abs(m - vec2(y0, y1) - dot(PM, g));
-    g /= max(y, 1e-6);
-    o = vec4(y, y, y, packSlopes(vec3(g, 2.0*k)));
-    return max(max(max(rest.x, rest.y), max(rest.z, rest.w)), max(mid.x, mid.y)) < most + SMOOTH*y && max(abs(k)*2.0, max(abs(g.x), abs(g.y))) < 1.0;
+    vec4 s = vec4(0.0); // sum at both depths, slope aside
+    loop(i, 4)
+    {
+        vec4 r = r0[i] + r1[i];
+        s += vec4(dot(r0[i], vec4(1.0)), dot(r1[i], vec4(1.0)), dot(r, GX + GY[i]), dot(r, GX[i] - GY));
+    }
+    float y = max(s.x + s.y, 1e-6);
+    return vec4(color, packSlopes(vec3(s.zw/(.3125*1.0121), s.y - s.x)/y));
 }
 
 // The squares that touch the voxel, a bit for each, 64 x 64
-uvec2 rows[64], left[64];
+uvec2 rows[64], folds[64], left[64];
 
 // The 8 bits from x on
 uint eight(uvec2 r, int x)
@@ -156,29 +159,28 @@ void mainImage( out vec4 o, in vec2 fragCoord )
         }
     }
     if(b.x < 0) return;
+    range(y, a.y, b.y) folds[y] = left[y];
     
     ivec2 size = b - a, win[LAYERS];
-    int n = 1, scale = 1;
-    win[0] = a;
-    if(any(greaterThanEqual(size, ivec2(8, 9))) || (left[a.y] == uvec2(0u) && !atFloor))
+    int n = cover(atFloor ? LAYERS : LAYERS - 1, a, b, win), scale = 1;
+    if(n > LAYERS)
     {
-        // windows around the creases, and a linear function for the others
-        n = cover(atFloor ? LAYERS : LAYERS - 1, a, b, win);
-        bool good = atFloor && n <= LAYERS;
-        if(!atFloor && n < LAYERS)
+        // too many creases: one window for all, a bit stands for several squares
+        n = 1;
+        win[0] = a;
+        scale = size.x < 8 && size.y < 9 ? 1 : size.x < 16 && size.y < 18 ? 2 : size.x < 32 && size.y < 36 ? 4 : 8;
+    }
+    else if(!atFloor)
+    {
+        if(layer == n)
         {
-            range(y, a.y, b.y) left[y] = rows[y];
-            loop(k, n) loop(j, 9)
-            {
-                int x = win[k].x, y = win[k].y + j;
-                if(y < 64) left[y] &= ~(x > 31 ? uvec2(0u, 255u << (x - 32)) : uvec2(255u << x, x > 24 ? 255u >> (32 - x) : 0u));
-            }
-            vec4 r0 = vec4(0.0), r1 = vec4(0.0);
+            // all that is not in a crease changes slowly: a linear function
+            mat4 r0 = mat4(0.0), r1 = r0;
             vec3 all = vec3(0.0);
-            vec2 m = vec2(0.0), mid = vec2(at) + .5*float(WIDE);
+            vec2 mid = vec2(at) + .5*float(WIDE);
             range(y, a.y, b.y) loop(h, 2)
             {
-                uint row = left[y][h];
+                uint row = rows[y][h] & ~folds[y][h];
                 loop(g, 32)
                 {
                     if(row == 0u) break;
@@ -191,31 +193,17 @@ void mainImage( out vec4 o, in vec2 fragCoord )
                     A.xy = (A.xy - mid)*2.0/float(WIDE); B.xy = (B.xy - mid)*2.0/float(WIDE); C.xy = (C.xy - mid)*2.0/float(WIDE); D.xy = (D.xy - mid)*2.0/float(WIDE);
                     E.xy = (E.xy - mid)*2.0/float(WIDE); F.xy = (F.xy - mid)*2.0/float(WIDE); G.xy = (G.xy - mid)*2.0/float(WIDE); H.xy = (H.xy - mid)*2.0/float(WIDE);
                     vec3 color = lightColor(float(k.x) + .5);
-                    addTriangle(A.xy, B.xy, C.xy, z0.xyz, color, r0, m.x, all);
-                    addTriangle(D.xy, C.xy, B.xy, z0.wzy, color, r0, m.x, all);
-                    addTriangle(E.xy, F.xy, G.xy, z1.xyz, color, r1, m.y, all);
-                    addTriangle(H.xy, G.xy, F.xy, z1.wzy, color, r1, m.y, all);
+                    addTriangle(A.xy, B.xy, C.xy, z0.xyz, color, r0, all);
+                    addTriangle(D.xy, C.xy, B.xy, z0.wzy, color, r0, all);
+                    addTriangle(E.xy, F.xy, G.xy, z1.xyz, color, r1, all);
+                    addTriangle(H.xy, G.xy, F.xy, z1.wzy, color, r1, all);
                 }
             }
-            good = fit(r0, r1, m, n == 0 ? 0.0 : SMOOTH, o);
-            o.xyz = all;
-            if(good && layer == n) return;
-            if(good) n++;
+            o = fit(r0, r1, all);
+            return;
         }
-        o = vec4(0.0);
-        if(!good)
-        {
-            // just windows
-            range(y, a.y, b.y) left[y] = rows[y];
-            n = cover(LAYERS, a, b, win);
-            if(n > LAYERS)
-            {
-                // too many: a bit stands for several squares
-                n = 1;
-                win[0] = a;
-                scale = size.x < 16 && size.y < 18 ? 2 : size.x < 32 && size.y < 36 ? 4 : 8;
-            }
-        }
+        range(y, a.y, b.y) rows[y] = folds[y];
+        n++;
     }
     if(layer >= n) return;
     

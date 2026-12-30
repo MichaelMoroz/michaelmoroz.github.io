@@ -42,8 +42,9 @@
 //
 // Which prisms are near: without a scatter every voxel has to find them. The light goes aside just a bit, so only the squares of the mesh around
 // the voxel come into question. Those that touch it make windows in the mesh: a texel has the place of one and a bit for each square.
-// Away from the creases the light changes slowly, also where several sheets of it cross, and a linear function says the same. So a voxel has up to
-// LAYERS texels: windows around its creases, and a linear function for all the sheets that just pass. Without a crease that is a single fetch.
+// Only the squares at a crease, or at the end of the mesh, have to be there. Between them the light changes slowly, also where several sheets of it cross,
+// and a linear function says the same: the one that is closest to it at 32 points, with all of its light. So a voxel has up to LAYERS texels: windows
+// around its creases, and the linear function. Without a crease that is a single fetch.
 //
 // On the floor every triangle of light counts as much as the part of the pixel that it covers, which is exact.
 //
@@ -139,8 +140,7 @@ int MAPS;                   // size of the map of the waves in Buffer B
 const ivec3 GRID = ivec3(32, 32, 16);
 const int FLOORMAP = 64;
 const int LAYERS = 6;       // texels of a voxel
-const float SMOOTH = .05;   // how far the light in a voxel may be from linear
-const float CREASE = .1;    // a square that is smaller than this is a crease
+const float CREASE = .1;    // a square that is smaller than this is a crease, and goes into the list
 
 void InitGrid(vec2 iR)
 {
@@ -625,7 +625,7 @@ vec3 connectLight(sampler2D mesh, sampler2D voxels, vec3 ro, vec3 rd, float td, 
                 // slow changes: a linear function
                 float t = .5*(T.x + T.y);
                 vec3 p = (o + t*d + shift)*scale - vec3(v) - .5;
-                float y = max(1.0 + dot(unpackSlopes(s.w)*vec3(2, 2, .5), p), 0.0)*(T.y - T.x);
+                float y = max(1.0 + dot(unpackSlopes(s.w)*2.0, p), 0.0)*(T.y - T.x);
                 part += s.xyz*y;
                 y *= s.x + s.y + s.z;
                 sum += vec2(y, y*t);

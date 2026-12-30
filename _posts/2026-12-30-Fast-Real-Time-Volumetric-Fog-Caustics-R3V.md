@@ -46,7 +46,7 @@ Examples of shadertoys using the tech from this article:
   <p class="toy-keys">Drag to look around. Click on it for the keys: WASD moves, Q and E roll, N shines the laser from the camera, B makes a drop, P stops the waves</p>
   <details><summary>Settings</summary><div class="toy-sliders"></div></details>
 </div>
-<script type="module" src="{{ site.baseurl }}/r3v/player.js?v=2"></script>
+<script type="module" src="{{ site.baseurl }}/r3v/player.js?v=3"></script>
 
 The idea is to also store the "high intensity high contrast rays" in a secondary grid, where they can be sampled analytically and correct the error that storing the light in the grid creates. This is similar to [P3M](https://en.wikipedia.org/wiki/P3M), where you compute the forces between particles by first summing the contributions from neighboring particles and then adding the contribution from the grid for all the far-away particles. That's why I call this method R3V, for ray-ray ray-voxel: P3M stands for particle-particle particle-mesh, but here we have the view ray and the beams instead of the particles, and the voxel grid instead of the mesh.
 
@@ -248,7 +248,7 @@ Let's call the secondary grid, the one that stores which beams are in which bloc
 
 A crease is where the mesh folds over itself, so that two neighbors are on the same side of their common edge. The area of the cross-section changes its sign there, because the volume is turned inside out. If two meshes just intersect, that is not a crease, because their light simply adds up.
 
-The demo at the top does this for entire squares: a voxel lists the ones that are close to a crease or to the edge of the mesh, and for the others it has a linear function, where that is accurate enough.
+The demo at the top does this for entire squares: a voxel only lists the ones that have a crease or are at the edge of the mesh, and for all the others it has a linear function.
 
 #### Order of summation
 

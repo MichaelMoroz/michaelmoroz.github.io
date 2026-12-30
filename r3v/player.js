@@ -62,7 +62,7 @@ class Toy {
     this.canvas.addEventListener('webglcontextlost', () => this.fail());
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
 
-    const text = async name => { const r = await fetch(`${this.root.dataset.src}/${name}.glsl`); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r.text(); };
+    const text = async name => { const r = await fetch(`${this.root.dataset.src}/${name}.glsl`, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r.text(); };
     const names = Object.keys(PASSES), [common, ...tabs] = await Promise.all(['common', ...names].map(text));
     // "#define NAME /*slider min=0 max=1*/ 0.5" becomes a uniform with a slider
     const shared = common.replace(/^(#define (\w+)\b[^\n]*?)\/\*slider min=(\S+) max=(\S+?)\*\/\s*([\d.]+)/gm, (_, define, name, min, max, value) => { this.addSlider(name, +min, +max, +value); return `${define}u_${name}`; });
