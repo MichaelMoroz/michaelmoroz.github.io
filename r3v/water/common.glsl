@@ -9,7 +9,7 @@
 #define BEAM_RADIUS /*slider min=0.001 max=0.012*/ 0.004
 
 // ---- water. The index changes with the wavelength DISPERSION times as much as in real water ----
-#define DISPERSION /*slider min=0 max=20*/ 12.0
+#define DISPERSION /*slider min=0 max=60*/ 12.0
 #define DROPS /*slider min=0 max=3*/ 1.6
 #define SWELL /*slider min=0 max=2*/ 1.0
 #define SPEED /*slider min=0 max=1.2*/ 0.7
@@ -121,7 +121,7 @@ uint keyAdd(uint h, float v) { h = (h ^ floatBitsToUint(v))*16777619u; return h 
 uint keyAdd(uint h, vec3 v) { return keyAdd(keyAdd(keyAdd(h, v.x), v.y), v.z); }
 float lightKey()
 {
-    return float(keyAdd(keyAdd(keyAdd(2166136261u, vec3(FOG, ALBEDO, FLOOR)), vec3(LIGHT, LASER, AIR)), RAINBOW) >> 8);
+    return float(keyAdd(keyAdd(keyAdd(keyAdd(2166136261u, vec3(FOG, ALBEDO, FLOOR)), vec3(LIGHT, LASER, AIR)), RAINBOW), DISPERSION) >> 8);
 }
 
 // the picture calculates a pixel on its own where the light in the fog bends more than this between the pixels of Buffer D, as a part of the light

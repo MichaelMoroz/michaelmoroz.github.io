@@ -39,13 +39,13 @@ vec3 connectPoint(vec3 x, vec3 n)
             loop(j, PER) c += fanColor(i + j);
             c *= b.p*r.w;
         }
-        // from the fog, all along the beam
+        // from the fog, all along the beam: a random point of it, as likely as it lights x
         vec3 o = b.o - x;
         float s = -dot(o, b.d), l = b.d.y < 0.0 ? -b.o.y/b.d.y : (TOP - b.o.y)/max(b.d.y, 1e-3);
         vec3 h = o + s*b.d;
-        float q = max(length(h), 1e-4), c0 = atan(-s/q), c1 = atan((l - s)/q), angle = c1 - c0;
-        if(n != vec3(0.0)) angle = max(dot(n, h/q*(sin(c1) - sin(c0)) + b.d*(cos(c0) - cos(c1))), 0.0);
-        col += c*FOG*ALBEDO/(4.0*PI)*angle*K(q)*exp(-FOG*(clamp(s, 0.0, l) + q));
+        float q = max(length(h), 1e-4), c0 = atan(-s/q), c1 = atan((l - s)/q), a = rand(c0, c1), angle = c1 - c0;
+        if(n != vec3(0.0)) angle *= max(dot(n, cos(a)*h/q + sin(a)*b.d), 0.0);
+        col += c*FOG*ALBEDO/(4.0*PI)*angle*K(q)*exp(-FOG*(clamp(s + q*tan(a), 0.0, l) + q/cos(a)));
         // from its spot on the floor
         if(n == vec3(0.0) && b.d.y < 0.0)
         {
