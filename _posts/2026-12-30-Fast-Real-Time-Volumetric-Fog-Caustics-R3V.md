@@ -131,9 +131,61 @@ $$w$$ is the width of the Gaussian, and $$x_0$$ and $$x_1$$ are the ends of the 
 
 $$\frac{\sigma_s\,\Phi\,T}{4\pi\,\sin\alpha}\;\frac{1}{\sqrt{2\pi}\,w}\,e^{-d^2/2w^2}$$
 
-$$\Phi$$ is the power of the beam, $$\sigma_s$$ is the scattering coefficient of the fog, and $$T$$ is how much light is passing through. If the light is spread out between two neighboring rays, like in the rainbow, then we also integrate the Gaussian between their distances $$d_1$$ and $$d_2$$, which is the error function again:
+$$\Phi$$ is the power of the beam, $$\sigma_s$$ is the scattering coefficient of the fog, and $$T$$ is how much light is passing through.
+
+### Beamlets
+
+If it's a line source, like a sweeping laser, then the light is spread out between neighboring rays, and each pair of them is a beamlet. The rainbow behind the prism is the same thing, there every ray has its own wavelength.
+
+<center><img src="{{ site.baseurl }}/images/r3v-beamlet.svg" alt="A beamlet between two rays, and the distances of the camera ray to both of them"></center>
+
+First we need the distance between the camera ray and each of the two rays. The camera is at $$\mathbf{o}$$ and looks along $$\mathbf{v}$$, the ray of light starts at $$\mathbf{a}$$ and goes along $$\mathbf{u}$$:
+
+$$d = \frac{(\mathbf{a} - \mathbf{o})\cdot(\mathbf{v}\times\mathbf{u})}{\lvert\mathbf{v}\times\mathbf{u}\rvert}$$
+
+This distance has a sign, which is the side on which the ray passes. If $$d_1$$ and $$d_2$$ have different signs, then the camera ray goes through the beamlet, and it does that at $$d_1/(d_1 - d_2)$$ of the way from the first ray to the second one. The light is spread out evenly between the two, so we also integrate the Gaussian between their distances $$d_1$$ and $$d_2$$, which is the error function again:
 
 $$\frac{1}{2\,(d_1 - d_2)}\left[\operatorname{erf}\frac{d_1}{\sqrt{2}\,w} - \operatorname{erf}\frac{d_2}{\sqrt{2}\,w}\right]$$
+
+This replaces the Gaussian in the equation above. If the rays are far apart, it is simply $$1/\lvert d_1 - d_2\rvert$$, and if they are at the same place, it is the Gaussian of a single beam again. So it doesn't become infinite in a caustic, where the rays cross.
+
+### Solid angle triangles
+
+For actual normal light sources, you split the light into solid angle triangles, like prisms that go out of the light source. We trace the 3 rays at the corners of each triangle, $$\mathbf{D}_0$$, $$\mathbf{D}_1$$ and $$\mathbf{D}_2$$, and every ray between them is a mix of those:
+
+$$\mathbf{D} = b_0\mathbf{D}_0 + b_1\mathbf{D}_1 + b_2\mathbf{D}_2, \quad b_0 + b_1 + b_2 = 1$$
+
+<center><img src="{{ site.baseurl }}/images/r3v-triangle.svg" alt="The camera ray goes through a prism of light, and the rays of light that it meets are a line across the triangle"></center>
+
+A ray of the light only meets the camera ray if both are in one plane with the light, which is at $$\mathbf{a}$$:
+
+$$X = (\mathbf{a} - \mathbf{o})\cdot(\mathbf{v}\times\mathbf{D}) = 0$$
+
+$$X$$ is linear over the triangle, so we only need to compute it for the 3 corners. All of the light that the camera ray sees is on the line where $$X = 0$$, and the integral over the camera ray becomes an integral over that line:
+
+$$\int \frac{dt}{r^2} = \iint \delta(X)\,\frac{\Delta}{\lvert\mathbf{D}\rvert^2}\,db_1\,db_2, \quad \Delta = \lvert\mathbf{D}_0\cdot(\mathbf{D}_1\times\mathbf{D}_2)\rvert$$
+
+$$r$$ is the distance to the light, and $$\Delta/\lvert\mathbf{D}\rvert^3$$ is how much solid angle there is for each part of the triangle. Now we need to know how much of the triangle has $$X = 0$$. If we sort the corners, so that $$X_0 \le X_1 \le X_2$$, then it's just a tent:
+
+$$P(0) = \frac{2}{X_2 - X_0}\cdot\begin{cases}\dfrac{-X_0}{X_1 - X_0}, & X_1 > 0 \\[2ex] \dfrac{X_2}{X_2 - X_1}, & X_1 \le 0\end{cases}$$
+
+If $$X_0$$ and $$X_2$$ have the same sign, then the camera ray misses the prism, and it's zero. To get rid of the aliasing, we can also blur the tent with a Gaussian that is as wide as the pixel, and that is a closed form as well:
+
+$$P_w = \frac{2}{X_2 - X_0}\left[\frac{G(X_2) - G(X_1)}{X_2 - X_1} - \frac{G(X_1) - G(X_0)}{X_1 - X_0}\right]$$
+
+$$G(x) = \frac{x}{2}\left(1 + \operatorname{erf}\frac{x}{\sqrt{2}\,w}\right) + \frac{w}{\sqrt{2\pi}}\,e^{-x^2/2w^2}$$
+
+$$G$$ is the Gaussian integrated twice, and $$w$$ is the width of the pixel in units of $$X$$. We also need to know where the two rays meet, $$t$$ is the distance along the camera ray, and $$s$$ is the part of the way along the ray of light:
+
+$$t = \frac{((\mathbf{a} - \mathbf{o})\times\mathbf{D})\cdot\mathbf{n}}{\mathbf{n}\cdot\mathbf{n}}, \quad s = \frac{((\mathbf{a} - \mathbf{o})\times\mathbf{v})\cdot\mathbf{n}}{\mathbf{n}\cdot\mathbf{n}}, \quad \mathbf{n} = \mathbf{v}\times\mathbf{D}$$
+
+We only keep the part of the line where $$t$$ is between the camera and the surface behind the fog, and $$s$$ is between 0 and 1, which is where the ray of light hits something. Everything else changes slowly along the line, so 3 points on it are enough, with the weights $$g_k$$ of the Gaussian quadrature, 5/18, 8/18 and 5/18:
+
+$$\frac{\sigma_s\,I}{4\pi}\cdot\frac{P_w}{2}\,\ell\,\sum_{k=1}^{3} g_k\,\frac{\Delta\,T_k}{\lvert\mathbf{D}_k\rvert^2}$$
+
+$$I$$ is the intensity of the light, $$\ell$$ is how much of the line is left, from 0 to 1, and $$T_k$$ is how much light is passing through, both from the light to that point and from there to the camera.
+
+Behind curved glass, the 3 rays don't start at the same point anymore, so each corner uses its own $$\mathbf{a}$$, and $$X$$ is interpolated between them. The caustics in the demo at the top are the same thing, but with squares instead of triangles: every corner is a ray that goes through the waves, and it has its own color.
 
 ### The grid
 
