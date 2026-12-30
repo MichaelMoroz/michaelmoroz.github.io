@@ -212,7 +212,7 @@ $$\frac{1}{\lvert\nabla X\rvert^2}\sum_{i=1}^{n}\left(\nabla X\cdot\mathbf{N}_i\
 
 $$\mathbf{N}_i$$ is the normal of the edge from corner $$i$$ to the next one, it points out of the n-gon and is as long as the edge. $$G$$ is the same function as for the triangles. This doesn't become infinite, even if $$\nabla X$$ goes to zero.
 
-<center><img src="{{ site.baseurl }}/images/r3v-emit.svg" alt="Light volumes with 4 and 3 corners, from a point source, and from an area source"></center>
+<center><img src="{{ site.baseurl }}/images/r3v-emit.svg" alt="Light volumes with 4 and 3 corners, from a point source, from an area source, and a light field volume element with 5 rays"></center>
 
 #### Volumetric trapezoid
 
@@ -236,7 +236,11 @@ $$u$$ and $$v$$ are the coordinates on the n-gon. And if the 4 rays of a trapezo
 
 #### Area source
 
-For an area source, you just emit those directly from its surface. But one light volume only has a single direction for each point of the surface, so if the light goes in all directions, you need to emit a few of them, each one for a part of the directions. So you can emit general light sources using this method.
+For an area source, you just emit those directly from its surface. But one light volume only has a single direction for each point of the surface, so if the light goes in all directions, you need to emit many of them, each one for a part of the directions. So you can emit general light sources using this method.
+
+#### Light field volume element
+
+This is the full version, for light that goes in all directions from every point: 5 rays, and each of them has its own starting point and its own direction. It's the 4-dimensional version of the triangle, the math for it is in the [appendix](#appendix-light-field-volume-element).
 
 #### Beam list grid
 
@@ -261,3 +265,41 @@ That was all that is required for the beam. Now we also need to integrate over t
 $$\int_0^{3\Delta} f\,dt \approx \frac{3\Delta}{8}\left(f_0 + 3f_1 + 3f_2 + f_3\right)$$
 
 $$\Delta$$ is the distance between the samples.
+
+## Appendix: light field volume element
+
+A point source only has directions, and parallel light only has positions, so both of them are 2-dimensional, and you can split them into triangles with 3 rays. But if the light goes in all directions from every point of a surface, there are 2 dimensions for the position and 2 for the direction. So the light field is 4-dimensional, and with the distance along the rays, its volume element is a 5-dimensional solid.
+
+### 5 rays instead of 3
+
+The 4-dimensional version of a quad is a tesseract: a square of positions times a square of directions, so it has 16 rays. But the simplest element is the 4-dimensional version of the triangle, the [5-cell](https://en.wikipedia.org/wiki/5-cell). It has 5 corners, so 5 rays, and you can split a tesseract into those.
+
+$$X = 0$$ is still a single equation, so the math stays the same. The tent of the triangle can also be written as a sum over its corners:
+
+$$P(0) = 2\sum_{i=0}^{2}\frac{\max(X_i, 0)}{\prod_{j\ne i}(X_i - X_j)}$$
+
+And for 5 rays, it's a cubic B-spline:
+
+$$P(0) = 4\sum_{i=0}^{4}\frac{\max(X_i, 0)^3}{\prod_{j\ne i}(X_i - X_j)}$$
+
+To blur it with the Gaussian, $$\max(x, 0)$$ becomes $$G(x)$$ for the triangle, and $$\max(x, 0)^3$$ becomes:
+
+$$G_3(x) = \frac{x^3 + 3xw^2}{2}\left(1 + \operatorname{erf}\frac{x}{\sqrt{2}\,w}\right) + \frac{w\,(x^2 + 2w^2)}{\sqrt{2\pi}}\,e^{-x^2/2w^2}$$
+
+If $$\Phi$$ is the power of the light in the element, then the integral over the camera ray is $$\Phi\,\lvert\mathbf{D}\rvert\,P(0)$$. The tricky part is that you need a lot of these elements to fill a 4-dimensional space.
+
+<center><img src="{{ site.baseurl }}/images/r3v-field.svg" alt="The tent of 3 rays and the cubic B-spline of 5 rays, and a point source with a wider blur compared with a soft light source"></center>
+
+### Soft light sources
+
+For a soft light source there is a simpler way: a point source with a wider blur. If the light goes from a point $$\mathbf{a}$$ on the source to a vertex $$\mathbf{q}$$ of the mesh, then $$\mathbf{D} = \mathbf{q} - \mathbf{a}$$, and $$X$$ becomes:
+
+$$X = (\mathbf{a} - \mathbf{o})\cdot(\mathbf{v}\times(\mathbf{q} - \mathbf{o}))$$
+
+This is linear in $$\mathbf{a}$$, so moving the light source only shifts $$X$$. If the source is a Gaussian with the width $$\sigma$$, then $$X$$ is just blurred with a Gaussian as well, and that is already in the formula. We only need a larger $$w$$:
+
+$$w^2 = w_{\text{pixel}}^2 + \sigma^2\,\lvert\mathbf{v}\times(\mathbf{q} - \mathbf{o})\rvert_\parallel^2$$
+
+$$\parallel$$ is the part along the surface of the source. This costs the same as a point source, and the edges of the shadows become soft.
+
+It ignores that not all points of the source are at the same distance, so it gets less accurate for a large source: compared with the average of 1600 points, the error is 0.4% of the peak if $$\sigma$$ is a tenth of the distance, and 1.3% if it is a fifth, and at worst 4% and 8%. But the light is smooth there anyway, so it can go to the voxel grid.
