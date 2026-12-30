@@ -21,9 +21,10 @@ Examples of shadertoys using the tech from this article:
 .toy-live canvas { opacity: 1; }
 .toy-play { display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 12px 26px; border: 0; border-radius: 5px; background: #4183C4; color: #fff; font: inherit; cursor: pointer; }
 .toy-waiting .toy-play { display: block; }
-.toy-waiting .toy-full { display: none; }
+.toy-waiting .toy-buttons { display: none; }
 .toy-status { position: absolute; left: 12px; bottom: 10px; color: #fff; font-size: 15px; text-shadow: 0 0 4px #000; pointer-events: none; }
-.toy-full { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border: 0; border-radius: 5px; background: rgba(0, 0, 0, .45); color: #fff; font: 15px Helvetica, Arial, sans-serif; cursor: pointer; }
+.toy-buttons { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }
+.toy-buttons button { padding: 4px 10px; border: 0; border-radius: 5px; background: rgba(0, 0, 0, .45); color: #fff; font: 15px Helvetica, Arial, sans-serif; cursor: pointer; }
 .toy-caption { margin: 10px 0 4px; text-align: center; font-style: italic; color: #666; }
 .toy-keys { margin: 4px 0; text-align: center; font-size: 15px; color: #666; }
 .toy details { margin-top: 8px; font-size: 15px; color: #666; }
@@ -39,13 +40,13 @@ Examples of shadertoys using the tech from this article:
     <canvas tabindex="0" aria-label="Wave simulation driving the caustics"></canvas>
     <div class="toy-status"></div>
     <button type="button" class="toy-play">Start the demo</button>
-    <button type="button" class="toy-full">Fullscreen</button>
+    <div class="toy-buttons"><button type="button" class="toy-pause">Pause</button><button type="button" class="toy-full">Fullscreen</button></div>
   </div>
   <p class="toy-caption">Wave simulation driving the caustics with a white "laser" shining inside as well</p>
   <p class="toy-keys">Drag to look around. Click on it for the keys: WASD moves, Q and E roll, N shines the laser from the camera, B makes a drop, P stops the waves</p>
   <details><summary>Settings</summary><div class="toy-sliders"></div></details>
 </div>
-<script type="module" src="{{ site.baseurl }}/r3v/player.js"></script>
+<script type="module" src="{{ site.baseurl }}/r3v/player.js?v=2"></script>
 
 The idea is to also store the "high intensity high contrast rays" in a secondary grid, where they can be sampled analytically and correct the error that storing the light in the grid creates. This is similar to [P3M](https://en.wikipedia.org/wiki/P3M), where you compute the forces between particles by first summing the contributions from neighboring particles and then adding the contribution from the grid for all the far-away particles. That's why I call this method R3V, for ray-ray ray-voxel: P3M stands for particle-particle particle-mesh, but here we have the view ray and the beams instead of the particles, and the voxel grid instead of the mesh.
 

@@ -28,26 +28,32 @@ class Toy {
     this.mouse = [0, 0];
     this.frame = 0;
     this.visible = false;
-    // phones, and readers who asked for less motion, start it with a tap
-    this.wanted = !matchMedia('(pointer: coarse), (prefers-reduced-motion: reduce)').matches;
-    this.root.classList.toggle('toy-waiting', !this.wanted);
+    // it never starts by itself: it needs all of the GPU, and most people are here to read
+    this.wanted = false;
+    this.root.classList.add('toy-waiting');
 
-    root.querySelector('.toy-play').onclick = () => { this.wanted = true; root.classList.remove('toy-waiting'); this.canvas.focus({ preventScroll: true }); this.update(); };
+    this.pause = root.querySelector('.toy-pause') ?? document.createElement('button');
+    root.querySelector('.toy-play').onclick = () => { root.classList.remove('toy-waiting'); this.play(true); };
+    this.pause.onclick = () => this.play(!this.wanted);
     root.querySelector('.toy-full').onclick = () => { this.canvas.requestFullscreen?.(); this.canvas.focus(); };
-    new IntersectionObserver(e => { this.visible = e[e.length - 1].isIntersecting; this.update(); }, { rootMargin: '100px' }).observe(this.canvas);
-    document.addEventListener('visibilitychange', () => this.update());
+    // a third of it has to be visible, or it has to fill half of a small window
+    new IntersectionObserver(e => { const { intersectionRatio, intersectionRect } = e[e.length - 1]; this.visible = intersectionRatio > .33 || intersectionRect.height > innerHeight/2; this.update(); },
+      { threshold: [...Array(21).keys()].map(i => i/20) }).observe(this.canvas);
+    for (const event of ['visibilitychange', 'fullscreenchange']) document.addEventListener(event, () => this.update());
     this.input();
   }
 
-  // starts it the first time, afterwards it only runs while it can be seen
-  async update() {
-    const run = this.wanted && this.visible && !document.hidden;
+  play(on) { this.wanted = on; this.pause.textContent = on ? 'Pause' : 'Play'; if (on) this.canvas.focus({ preventScroll: true }); this.update(); }
+
+  // loads it the first time, afterwards it only runs while it can be seen
+  update() {
+    const run = this.wanted && (this.visible || document.fullscreenElement == this.canvas) && !document.hidden;
     if (run && !this.loading) this.loading = this.load().catch(e => { console.error(e); this.fail(); });
-    if (run && this.ready && !this.running) { this.running = true; this.last = performance.now(); this.due = 0; this.timing = null; requestAnimationFrame(t => this.loop(t)); }
+    if (run && this.ready && !this.running) { this.running = true; this.last = performance.now(); this.due = 0; this.timing = null; const id = this.id = (this.id ?? 0) + 1; requestAnimationFrame(t => this.loop(t, id)); }
     if (!run) this.running = false;
   }
 
-  fail() { this.running = false; this.ready = false; this.wanted = false; this.root.classList.remove('toy-live', 'toy-waiting'); this.status.textContent = 'The demo could not start: it needs WebGL 2 with float textures'; }
+  fail() { this.running = false; this.ready = false; this.wanted = false; this.root.classList.remove('toy-live', 'toy-waiting'); this.root.querySelector('.toy-buttons')?.remove(); this.status.textContent = 'The demo could not start: it needs WebGL 2 with float textures'; }
 
   async load() {
     this.status.textContent = 'Compiling the shaders…';
@@ -113,9 +119,9 @@ class Toy {
   }
 
   // 60 steps per second at most, since the waves and the camera move by a fixed amount in each frame
-  loop(now) {
-    if (!this.running) return;
-    requestAnimationFrame(t => this.loop(t));
+  loop(now, id) {
+    if (!this.running || id != this.id) return;
+    requestAnimationFrame(t => this.loop(t, id));
     const passed = now - this.last;
     this.last = now; this.due += passed;
     if (this.due < STEP - 1) return;
@@ -125,7 +131,7 @@ class Toy {
     this.adapt(now);
   }
 
-  // too slow: a smaller picture, and if that isn't enough it waits for a click
+  // too slow: a smaller picture
   adapt(now) {
     this.timing ??= { frames: -10, start: now };
     if (this.timing.frames++ == 0) this.timing.start = now;
@@ -134,7 +140,6 @@ class Toy {
     this.timing = null;
     if (time < 34) return;
     if (width > MIN_WIDTH) this.resize(Math.max(MIN_WIDTH, Math.round(width*Math.max(.5, Math.sqrt(22/time)))));
-    else if (time > 150 && !this.slow) { this.slow = true; this.wanted = false; this.root.classList.add('toy-waiting'); this.update(); }
   }
 
   uploadKeys() {
