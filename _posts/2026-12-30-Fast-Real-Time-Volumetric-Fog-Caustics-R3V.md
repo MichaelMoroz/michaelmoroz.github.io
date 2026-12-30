@@ -185,7 +185,73 @@ $$\frac{\sigma_s\,I}{4\pi}\cdot\frac{P_w}{2}\,\ell\,\sum_{k=1}^{3} g_k\,\frac{\D
 
 $$I$$ is the intensity of the light, $$\ell$$ is how much of the line is left, from 0 to 1, and $$T_k$$ is how much light is passing through, both from the light to that point and from there to the camera.
 
-Behind curved glass, the 3 rays don't start at the same point anymore, so each corner uses its own $$\mathbf{a}$$, and $$X$$ is interpolated between them. The caustics in the demo at the top are the same thing, but with squares instead of triangles: every corner is a ray that goes through the waves, and it has its own color.
+Behind curved glass, the 3 rays don't start at the same point anymore, so each corner uses its own $$\mathbf{a}$$, and $$X$$ is interpolated between them.
+
+### Light volume propagation
+
+Beamlets and solid angle triangles are special cases of the same thing. In the general case, we emit an n-gon of light: every corner of it is a ray, and the rays in between are interpolated. What they go through is a light volume. This is also a good way to represent light fields.
+
+<center><img src="{{ site.baseurl }}/images/r3v-volume.svg" alt="The camera ray enters and leaves a light volume with 5 corners, and the light that it meets is on the line from P to Q"></center>
+
+Each corner has its own starting point $$\mathbf{a}_i$$ and its own direction $$\mathbf{D}_i$$, and we compute $$X$$ for all of them, the same as for the triangles:
+
+$$X_i = (\mathbf{a}_i - \mathbf{o})\cdot(\mathbf{v}\times\mathbf{D}_i)$$
+
+The camera ray goes in through one side and out through another, and the light that it meets in between is on the line from $$P$$ to $$Q$$, where $$X = 0$$. If we integrated along the camera ray, we would need to divide by the area of the volume's cross-section, and that is zero in a caustic. So we integrate over the line between those two points instead:
+
+$$\int \text{density}\;dt = \iint \delta(X)\,\varphi\,\lvert\mathbf{D}\rvert\,dA \approx \frac{\lvert PQ\rvert}{\lvert\nabla X\rvert}\;\overline{\varphi\,\lvert\mathbf{D}\rvert}$$
+
+$$\varphi$$ is the power of the light for each part of the n-gon, and the line over it is the average between $$P$$ and $$Q$$.
+
+For more than 3 corners, the interpolation needs to be [generalized for an n-gon](https://en.wikipedia.org/wiki/Barycentric_coordinate_system#Generalized_barycentric_coordinates). But we don't need it to find $$P$$ and $$Q$$, because on the edges it is always linear. And for $$\nabla X$$, we can simply fit a linear function to the values in the corners.
+
+To get rid of the aliasing, we can blur this with the Gaussian as well. Then $$\lvert PQ\rvert/\lvert\nabla X\rvert$$ becomes a sum over the edges of the n-gon:
+
+$$\frac{1}{\lvert\nabla X\rvert^2}\sum_{i=1}^{n}\left(\nabla X\cdot\mathbf{N}_i\right)\frac{G(X_{i+1}) - G(X_i)}{X_{i+1} - X_i}$$
+
+$$\mathbf{N}_i$$ is the normal of the edge from corner $$i$$ to the next one, it points out of the n-gon and is as long as the edge. $$G$$ is the same function as for the triangles. This doesn't become infinite, even if $$\nabla X$$ goes to zero.
+
+<center><img src="{{ site.baseurl }}/images/r3v-emit.svg" alt="Light volumes with 4 and 3 corners, from a point source, and from an area source"></center>
+
+#### Volumetric trapezoid
+
+With 4 corners, it is a volumetric trapezoid, and that is what the caustics in the demo at the top use. The light there is parallel, and it is split into a regular grid of squares at the surface, so each of them starts with the same amount of light. The waves refract every corner in a different direction, so below the surface each square becomes a volumetric trapezoid, and where it is squeezed together, we get a caustic.
+
+<center><img src="{{ site.baseurl }}/images/r3v-square.svg" alt="The camera ray enters and leaves a volumetric trapezoid, and the light that it meets is on the line from P to Q"></center>
+
+$$\varphi$$ is the same everywhere here, and all of the rays are close to vertical, so only $$\lvert PQ\rvert/\lvert\nabla X\rvert$$ is left.
+
+#### Triangle
+
+With 3 corners, you don't need the generalized interpolation, it's just the mix with $$b_0$$, $$b_1$$ and $$b_2$$ from above, and $$\lvert PQ\rvert/\lvert\nabla X\rvert$$ is the same as $$P(0)/2$$. Any n-gon can also be split into triangles.
+
+#### Point source
+
+If all of the vertices coincide at one of the ends, it is a point source, and the n-gon is a solid angle. With 3 corners, those are the solid angle triangles from above. The light is not spread out evenly over the n-gon anymore, so every point on the line needs the same weight as for the triangles:
+
+$$\varphi\,\lvert\mathbf{D}\rvert = \frac{I\,\Delta}{\lvert\mathbf{D}\rvert^2}, \quad \Delta = \lvert\mathbf{D}\cdot(\partial_u\mathbf{D}\times\partial_v\mathbf{D})\rvert$$
+
+$$u$$ and $$v$$ are the coordinates on the n-gon. And if the 4 rays of a trapezoid are the same in pairs, it is a beamlet, and if all of them are the same, it is a single beam.
+
+#### Area source
+
+For an area source, you just emit those directly from its surface. But one light volume only has a single direction for each point of the surface, so if the light goes in all directions, you need to emit a few of them, each one for a part of the directions. So you can emit general light sources using this method.
+
+#### Beam list grid
+
+Let's call the secondary grid, the one that stores which beams are in which block, the beam list grid. Not all of the light volumes need to be in it. If there is a mesh of quads that all have the same brightness, and it doesn't crease, then you don't need the edges that are common between two volumes, you only need the edge of the entire mesh. In the sum above, a common edge is there twice, with opposite normals, so if $$\nabla X$$ is the same on both sides, it cancels out. If it is only a bit different, what is left is smooth.
+
+A crease is where the mesh folds over itself, so that two neighbors are on the same side of their common edge. The area of the cross-section changes its sign there, because the volume is turned inside out. If two meshes just intersect, that is not a crease, because their light simply adds up.
+
+The demo at the top does this for entire squares: a voxel lists the ones that are close to a crease or to the edge of the mesh, and for the others it has a linear function, where that is accurate enough.
+
+#### Order of summation
+
+There is one obvious question regarding the order of summation, because we are integrating over the entire segment of the camera ray inside of a cell, but the fog on that segment can also occlude itself. We're just skipping this self-occlusion, and assuming that it is negligible for this small $$\Delta x$$. In that case, we can just add the contributions $$L_i$$ from each of the light sources for this segment separately, and only then multiply the sum by how much light is passing through, once for the entire cell:
+
+$$L_{\text{cell}} \approx T(\bar{t})\,\sum_i L_i, \quad \bar{t} = \frac{\sum_i L_i\,t_i}{\sum_i L_i}$$
+
+$$t_i$$ is the distance to each contribution, so $$\bar{t}$$ is the average distance of the light in this cell. Note that this only works correctly for fogs where the exponential decay is negligible over the distance of a single cell. If $$\tau$$ is the optical depth of a cell, then the error is about $$\tau^2/24$$ for evenly spread light: 0.04% for $$\tau = 0.1$$, but already 4% for $$\tau = 1$$. For a denser fog, every contribution needs its own $$T(t_i)$$, or the cells need to be smaller.
 
 ### The grid
 
