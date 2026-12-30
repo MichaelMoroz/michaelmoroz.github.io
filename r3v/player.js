@@ -1,0 +1,177 @@
+// Runs a multipass Shadertoy shader in the page: <div class="toy" data-src="folder with the .glsl tabs">
+// Each frame draws Buffer A, B, C, D and then the image. Inputs of each tab, iChannel0 to 3:
+const PASSES = {
+  bufferA: ['bufferA', null, null, 'keyboard'],
+  bufferB: ['bufferA'],
+  bufferC: ['bufferA', 'bufferB'],
+  bufferD: ['bufferA', 'bufferB', 'bufferC', 'bufferD'],
+  image: ['bufferA', 'bufferB', 'bufferC', 'bufferD']
+};
+const BUFFERS = Object.keys(PASSES).filter(name => name != 'image');
+const KEYS = 'WASDQENBPR', STEP = 1000 / 60, MAX_WIDTH = 1280, MIN_WIDTH = 640;
+const HEAD = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform vec3 iResolution; uniform float iTime; uniform int iFrame; uniform vec4 iMouse;
+uniform sampler2D iChannel0, iChannel1, iChannel2, iChannel3;
+out vec4 outColor;
+`;
+const VERTEX = `#version 300 es
+void main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2)*4.0 - 1.0, 0, 1); }`;
+
+class Toy {
+  constructor(root) {
+    this.root = root;
+    this.canvas = root.querySelector('canvas');
+    this.status = root.querySelector('.toy-status');
+    this.sliders = {};
+    this.keys = new Uint8Array(256*3);
+    this.mouse = [0, 0];
+    this.frame = 0;
+    this.visible = false;
+    // phones, and readers who asked for less motion, start it with a tap
+    this.wanted = !matchMedia('(pointer: coarse), (prefers-reduced-motion: reduce)').matches;
+    this.root.classList.toggle('toy-waiting', !this.wanted);
+
+    root.querySelector('.toy-play').onclick = () => { this.wanted = true; root.classList.remove('toy-waiting'); this.canvas.focus({ preventScroll: true }); this.update(); };
+    root.querySelector('.toy-full').onclick = () => { this.canvas.requestFullscreen?.(); this.canvas.focus(); };
+    new IntersectionObserver(e => { this.visible = e[e.length - 1].isIntersecting; this.update(); }, { rootMargin: '100px' }).observe(this.canvas);
+    document.addEventListener('visibilitychange', () => this.update());
+    this.input();
+  }
+
+  // starts it the first time, afterwards it only runs while it can be seen
+  async update() {
+    const run = this.wanted && this.visible && !document.hidden;
+    if (run && !this.loading) this.loading = this.load().catch(e => { console.error(e); this.fail(); });
+    if (run && this.ready && !this.running) { this.running = true; this.last = performance.now(); this.due = 0; this.timing = null; requestAnimationFrame(t => this.loop(t)); }
+    if (!run) this.running = false;
+  }
+
+  fail() { this.running = false; this.ready = false; this.wanted = false; this.root.classList.remove('toy-live', 'toy-waiting'); this.status.textContent = 'The demo could not start: it needs WebGL 2 with float textures'; }
+
+  async load() {
+    this.status.textContent = 'Compiling the shaders…';
+    const gl = this.gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+    if (!gl || !gl.getExtension('EXT_color_buffer_float') || !gl.getExtension('OES_texture_float_linear')) return this.fail();
+    this.canvas.addEventListener('webglcontextlost', () => this.fail());
+    this.parallel = gl.getExtension('KHR_parallel_shader_compile');
+
+    const text = async name => { const r = await fetch(`${this.root.dataset.src}/${name}.glsl`); if (!r.ok) throw new Error(`${name}: ${r.status}`); return r.text(); };
+    const names = Object.keys(PASSES), [common, ...tabs] = await Promise.all(['common', ...names].map(text));
+    // "#define NAME /*slider min=0 max=1*/ 0.5" becomes a uniform with a slider
+    const shared = common.replace(/^(#define (\w+)\b[^\n]*?)\/\*slider min=(\S+) max=(\S+?)\*\/\s*([\d.]+)/gm, (_, define, name, min, max, value) => { this.addSlider(name, +min, +max, +value); return `${define}u_${name}`; });
+    const uniforms = Object.keys(this.sliders).map(name => `uniform float u_${name};\n`).join('');
+    const programs = await Promise.all(tabs.map((tab, i) => this.program(names[i], `${HEAD}${uniforms}#line 1 1\n${shared}\n#line 1 0\n${tab}\nvoid main() { mainImage(outColor, gl_FragCoord.xy); }`)));
+    this.programs = Object.fromEntries(names.map((name, i) => [name, programs[i]]));
+
+    this.keyboard = gl.createTexture();
+    this.uploadKeys();
+    this.resize(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(this.canvas.clientWidth*devicePixelRatio))));
+    this.ready = true;
+    this.status.textContent = '';
+    this.update();
+  }
+
+  async program(name, source) {
+    const gl = this.gl, program = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, source]].map(([type, src]) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(program, s); return s; });
+    gl.linkProgram(program);
+    if (this.parallel) while (!gl.getProgramParameter(program, this.parallel.COMPLETION_STATUS_KHR) && !gl.isContextLost()) await new Promise(r => setTimeout(r, 20));
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`${name}: ${gl.getShaderInfoLog(shaders[1])}${gl.getProgramInfoLog(program)}`);
+    const at = u => gl.getUniformLocation(program, u);
+    return { program, resolution: at('iResolution'), time: at('iTime'), frame: at('iFrame'), mouse: at('iMouse'), channels: [0, 1, 2, 3].map(i => at(`iChannel${i}`)), sliders: Object.keys(this.sliders).map(k => [k, at(`u_${k}`)]) };
+  }
+
+  // two textures for each buffer: the last frame is read while the new one is drawn. Starts again from frame 0
+  resize(width) {
+    const gl = this.gl, height = Math.round(width*9/16);
+    for (const b of Object.values(this.buffers ?? {})) for (const t of b) { gl.deleteTexture(t.texture); gl.deleteFramebuffer(t.target); }
+    this.canvas.width = width; this.canvas.height = height; this.frame = 0;
+    const create = () => {
+      const texture = gl.createTexture(), target = gl.createFramebuffer();
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+      for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.LINEAR);
+      for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, wrap, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      return { texture, target };
+    };
+    this.buffers = Object.fromEntries(BUFFERS.map(name => [name, [create(), create()]]));
+  }
+
+  draw(name, target) {
+    const gl = this.gl, p = this.programs[name], { width, height } = this.canvas;
+    gl.useProgram(p.program); gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.viewport(0, 0, width, height);
+    gl.uniform3f(p.resolution, width, height, 1); gl.uniform1f(p.time, this.frame/60); gl.uniform1i(p.frame, this.frame); gl.uniform4f(p.mouse, ...this.mouse, 0, 0);
+    for (const [k, at] of p.sliders) gl.uniform1f(at, this.sliders[k]);
+    PASSES[name].forEach((input, i) => { if (!input) return; gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, input == 'keyboard' ? this.keyboard : this.buffers[input][0].texture); gl.uniform1i(p.channels[i], i); });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  step() {
+    for (const name of BUFFERS) { this.draw(name, this.buffers[name][1].target); this.buffers[name].reverse(); }
+    this.draw('image', null);
+    this.frame++;
+  }
+
+  // 60 steps per second at most, since the waves and the camera move by a fixed amount in each frame
+  loop(now) {
+    if (!this.running) return;
+    requestAnimationFrame(t => this.loop(t));
+    const passed = now - this.last;
+    this.last = now; this.due += passed;
+    if (this.due < STEP - 1) return;
+    this.due = Math.min(this.due - STEP, STEP);
+    this.step();
+    if (this.frame == 3) this.root.classList.add('toy-live');
+    this.adapt(now);
+  }
+
+  // too slow: a smaller picture, and if that isn't enough it waits for a click
+  adapt(now) {
+    this.timing ??= { frames: -10, start: now };
+    if (this.timing.frames++ == 0) this.timing.start = now;
+    if (this.timing.frames < 45 && now - this.timing.start < 4000) return;
+    const time = (now - this.timing.start)/Math.max(this.timing.frames - 1, 1), width = this.canvas.width;
+    this.timing = null;
+    if (time < 34) return;
+    if (width > MIN_WIDTH) this.resize(Math.max(MIN_WIDTH, Math.round(width*Math.max(.5, Math.sqrt(22/time)))));
+    else if (time > 150 && !this.slow) { this.slow = true; this.wanted = false; this.root.classList.add('toy-waiting'); this.update(); }
+  }
+
+  uploadKeys() {
+    const gl = this.gl; if (!this.keyboard) return;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.keyboard); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 3, 0, gl.RED, gl.UNSIGNED_BYTE, this.keys);
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
+  }
+
+  // keys only work after a click on the picture, so the page still scrolls and its shortcuts still work
+  input() {
+    const c = this.canvas, key = (e, on) => {
+      const code = e.code.startsWith('Key') ? e.code.charCodeAt(3) : 0;
+      if (!KEYS.includes(String.fromCharCode(code)) || (on && (e.ctrlKey || e.metaKey || e.altKey))) return;
+      this.keys[code] = on ? 255 : 0; this.uploadKeys(); e.preventDefault();
+    };
+    c.addEventListener('keydown', e => key(e, true));
+    c.addEventListener('keyup', e => key(e, false));
+    c.addEventListener('blur', () => { this.keys.fill(0); this.uploadKeys(); });
+    c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); this.drag = [e.clientX, e.clientY]; });
+    c.addEventListener('pointermove', e => {
+      if (!this.drag || !e.buttons) return;
+      const scale = c.width/c.clientWidth;
+      this.mouse[0] += (e.clientX - this.drag[0])*scale; this.mouse[1] -= (e.clientY - this.drag[1])*scale; this.drag = [e.clientX, e.clientY];
+    });
+    for (const end of ['pointerup', 'pointercancel']) c.addEventListener(end, () => { this.drag = null; });
+  }
+
+  addSlider(name, min, max, value) {
+    const label = document.createElement('label'), input = document.createElement('input'), title = document.createElement('span'), output = document.createElement('output');
+    this.sliders[name] = value;
+    title.textContent = name.length < 4 && name != 'AIR' && name != 'FOG' ? name : name[0] + name.slice(1).toLowerCase().replace('_', ' ');
+    Object.assign(input, { type: 'range', min, max, step: 'any', value });
+    const show = () => { output.textContent = String(+(+input.value).toPrecision(3)); };
+    input.oninput = () => { this.sliders[name] = +input.value; show(); };
+    label.ondblclick = () => { input.value = value; input.oninput(); };
+    show(); label.append(title, input, output); this.root.querySelector('.toy-sliders').append(label);
+  }
+}
+
+document.querySelectorAll('.toy').forEach(root => { root.toy = new Toy(root); });
