@@ -49,7 +49,12 @@
 // On the floor every triangle of light counts as much as the part of the pixel that it covers, which is exact.
 //
 // Compared with 750 000 single rays of the light through the same waves: 1 to 7 % rms, the sum within 1.5 %. The waves change the grid of scattered
-// light by about 4 % rms and .3 % in total, so it takes the light of a flat surface and is a mean over all frames.
+// light by about 4 % rms and .3 % in total, so it takes the light of a flat surface.
+//
+// Light that is scattered more often: no random numbers and no mean over frames. The light that was scattered once comes from the laser in closed form, and
+// from the light above along 96 fixed directions. The same directions gather the grid of the last frame, so every frame adds one more time that the light is
+// scattered, and after 10 frames nothing is missing. Compared with 1024 directions: 2.3 % rms.
+// Close to the laser that light goes with 1/h, which no grid can show: there the rest, 1/h - K(h), is added for every pixel in closed form.
 //
 // The surface is flat, only its normals are those of the waves, with parallax: 4 heights along the ray make a cubic, and its first root is the hit.
 // The ray of the camera has three parts: up to it, through it, and back from it. The prisms and the laser are added up on each of them.
@@ -65,7 +70,7 @@
 // Buffer D  grid of fluence from light that was scattered at least once, the same light on the floor, and the light in the fog for a quarter of the pixels
 // Image     takes that where it is smooth, does its own pixel where it is not, and adds the floor
 //
-// WASD, QE, mouse: camera. N: the laser is at the camera. B: a drop where the camera looks. P: stops the waves. R: starts the grid again
+// WASD, QE, mouse: camera. N: the laser is at the camera. B: a drop where the camera looks. P: stops the waves
 //
 // Put together from older shaders
 //  "Mesh caustics"                4XjGRt  the wave equation, a wavelength for every vertex, the idea to loop over the triangles around
@@ -97,16 +102,14 @@ const float WATER = 1.3343;  // index of refraction for 550 nm
 const float CALM = .5;       // the waves fade out that far beside the light
 
 //specific controller buffer Addresses
-const float CamP = 0.,     //camera position, w: 2 = the grid is cleared
+const float CamP = 0.,     //camera position
             CamA = 1.,     //camera rotation quaternion
             CamV = 2.,     //camera velocity
-            PrevMouse = 3.,//previous mouse pos, resolution
-            Key = 4.,      //the settings as a number
-            Samples = 5.,  //frames in the grid
-            Time = 6.,     //time of the waves
-            RayO = 7.,     //the laser: where it starts
-            RayD = 8.,     //and its direction
-            NAddr = 9.;    //max address count
+            PrevMouse = 3.,//previous mouse pos
+            Time = 4.,     //time of the waves
+            RayO = 5.,     //the laser: where it starts
+            RayD = 6.,     //and its direction
+            NAddr = 7.;    //max address count
 
 #define get(i) texelFetch(iChannel0,ivec2(i,0),0)
 
@@ -116,14 +119,6 @@ float sqr(float x)
 }
 
 float cross2d( in vec2 a, in vec2 b ) { return a.x*b.y - a.y*b.x; }
-
-// A number that changes with the settings of the fog, to notice that a slider was moved
-uint keyAdd(uint h, float v) { h = (h ^ floatBitsToUint(v))*16777619u; return h ^ (h >> 15); }
-uint keyAdd(uint h, vec3 v) { return keyAdd(keyAdd(keyAdd(h, v.x), v.y), v.z); }
-float lightKey()
-{
-    return float(keyAdd(keyAdd(keyAdd(keyAdd(2166136261u, vec3(FOG, ALBEDO, FLOOR)), vec3(LIGHT, LASER, AIR)), RAINBOW), DISPERSION) >> 8);
-}
 
 // the picture calculates a pixel on its own where the light in the fog bends more than this between the pixels of Buffer D, as a part of the light
 const float BENT = .15;
@@ -303,14 +298,20 @@ float lightAt(float y)
     return LIGHT*exp(-FOG*(TOP - y));
 }
 
+// The grid fades out at its sides
+float inGrid(vec3 p)
+{
+    vec2 q = smoothstep(0.0, 1.0, 2.5 - 2.5*abs(p.xz - .5*(LO + HI).xz)/(.5*(HI - LO).xz));
+    return q.x*q.y;
+}
+
 // Fluence of scattered light, from Buffer D
 vec3 Fluence(sampler2D ch, vec3 p, bool wet)
 {
     float top = TOP/HI.y*float(GRID.z); // the first layer above the water
     vec3 v = clamp((p - LO).xzy/(HI - LO).xzy*vec3(GRID) - .5, vec3(0, 0, wet ? 0.0 : top), vec3(GRID.xy - 1, wet ? top - 1.0 : float(GRID.z) - 1.0));
     ivec2 a = dim2from3(ivec3(0, 0, floor(v.z)), GRID), b = dim2from3(ivec3(0, 0, ceil(v.z)), GRID);
-    vec3 q = smoothstep(0.0, 1.0, 2.5 - 2.5*abs(p - .5*(LO + HI))/(.5*(HI - LO))); // fades out at its sides
-    return q.x*q.z*mix(textureLod(ch, (vec2(a) + v.xy + .5)/size2d, 0.0).xyz, textureLod(ch, (vec2(b) + v.xy + .5)/size2d, 0.0).xyz, fract(v.z));
+    return inGrid(p)*mix(textureLod(ch, (vec2(a) + v.xy + .5)/size2d, 0.0).xyz, textureLod(ch, (vec2(b) + v.xy + .5)/size2d, 0.0).xyz, fract(v.z));
 }
 
 // Scattered light that falls on the floor
@@ -391,36 +392,7 @@ uvec4 pcg4d(inout uvec4 v)
     return v;
 }
 
-float rand(){ return float(pcg4d(s0).x)/float(0xffffffffu); }
 vec2 rand2(){ return vec2(pcg4d(s0).xy)/float(0xffffffffu); }
-vec3 rand3(){ return vec3(pcg4d(s0).xyz)/float(0xffffffffu); }
-
-float rand(float a, float b)
-{
-    return mix(a, b, rand());
-}
-
-//uniformly spherically distributed
-vec3 udir(vec2 rng)
-{
-    float phi = 2.*PI*rng.x;
-    float ctheta = 2.*rng.y-1.;
-    float stheta = sqrt(1.0-ctheta*ctheta);
-    return vec3(cos(phi)*stheta, sin(phi)*stheta, ctheta);
-}
-
-vec2 sampleDisk(vec2 xi)
-{
-	float theta = TWO_PI * xi.x;
-	float r = sqrt(xi.y);
-	return vec2(cos(theta), sin(theta)) * r;
-}
-
-vec3 cosineHemisphere(vec2 xi)
-{
-    vec2 disk = sampleDisk(xi);
-	return vec3(disk.x, disk.y, sqrt(max(0.0, 1.0 - dot(disk, disk))));
-}
 
 void basis(in vec3 n, out vec3 f, out vec3 r)
 {
@@ -844,7 +816,7 @@ vec3 connectPrisms(sampler2D mesh, sampler2D voxels, Part part[3], float pixel, 
 vec3 connectGrid(sampler2D ch, Part p)
 {
     vec3 sum = vec3(0.0);
-    const int N = 8;
+    const int N = 16;
     vec3 lo = LO, hi = HI;
     if(p.wet) hi.y = TOP; else lo.y = TOP;
     vec2 T = inBox(p.ro, p.rd, lo, hi), S = inBox(p.ro, p.rd, vec3(-SIDE, TOP, -SIDE), vec3(SIDE, TOP + 5.0, SIDE));
@@ -906,6 +878,135 @@ vec3 closest(vec3 x, vec3 rd, vec3 d)
     vec3 n = cross(rd, d);
     float k = 1.0/max(dot(n, n), 1e-8), q = sqrt(k);
     return vec3(dot(x, n)*q, q, (dot(x, rd) - dot(rd, d)*dot(x, d))*k);
+}
+
+// The laser for the light that is scattered more often: the fan as a few beams. c = its power
+const int FANS = 6;
+Beam getStrand(sampler2D ch, int k, out vec3 c)
+{
+    Beam b = getBeam(ch, min(k, 2));
+    c = vec3(b.p);
+    if(k < 2) return b;
+    const int PER = SPECTRUM/FANS;
+    int i = PER*(k - 2);
+    vec4 r = getRayOfFan(ch, i + PER/2);
+    b.d = r.xyz;
+    c = vec3(0.0);
+    loop(j, PER) c += fanColor(i + j);
+    c *= b.p*r.w;
+    return b;
+}
+
+// How far it goes in the water
+float lengthOf(Beam b) { return b.d.y < 0.0 ? -b.o.y/b.d.y : (TOP - b.o.y)/max(b.d.y, 1e-3); }
+
+// The light at the distance h from a beam is 1/h = K(h) + (1/h - K(h)), split as in P3M: K is smooth and goes to the grid, the rest is added in the
+// picture. Beyond RAD it is 0, and both have as much light
+const float RAD = .45; // 3 cells of the grid
+
+float K(float h)
+{
+    float x = sqr(h/RAD);
+    return x < 1.0 ? (3.75 - 5.0*x + 2.25*x*x)/RAD : 1.0/h;
+}
+
+// the same for 1/d^3, for a spot on the floor: y / d^3
+float Q(float d)
+{
+    float x = sqr(d/RAD);
+    return x < 1.0 ? (17.5 - 31.5*x + 15.0*x*x)/(RAD*RAD*RAD) : 1.0/(d*d*d);
+}
+
+float asinhSafe(float a) { return (a < 0.0 ? -1.0 : 1.0)*log(abs(a) + sqrt(a*a + 1.0)); }
+
+// The integrals of f and x f, up to x, for f = 1/h - K(h) with h^2 = d2 + x^2
+vec2 sumNear(float x, float d2)
+{
+    float h = sqrt(d2 + x*x), e = d2/(RAD*RAD), y = sqr(x/RAD), z = e + y;
+    return vec2(asinhSafe(x/sqrt(d2)) - x/RAD*(3.75 - 5.0*(e + y/3.0) + 2.25*(e*e + y*(e*2.0/3.0 + y/5.0))),
+                h - RAD*z*(1.875 - 1.25*z + .375*z*z));
+}
+
+// The integral of (y + s b) (1/d^3 - Q(d)) with d^2 = d2 + s^2, up to s
+float sumSpot(float s, float y, float b, float d2)
+{
+    float d = sqrt(d2 + s*s), i = 1.0/(RAD*RAD), e = d2*i, x = s*s*i, z = e + x;
+    return y*s/(d2*d) - b/d - i/RAD*(y*s*(17.5 - 31.5*(e + x/3.0) + 15.0*(e*e + x*(e*2.0/3.0 + x/5.0))) + b*.5*RAD*RAD*z*(17.5 - 15.75*z + 5.0*z*z));
+}
+
+// What the fog scatters once more close to the laser and to its spot on the floor, as it comes to the camera: the integral of 1/h - K(h) over the ray,
+// times what changes slowly, the angle of the beam and the fog. That is a line between points on the ray
+vec3 connectGlow(sampler2D ch, Part p)
+{
+    vec3 col = vec3(0.0);
+    vec2 T = clamp(inBox(p.ro, p.rd, LO, HI), p.T.x, p.T.y); // only where the grid has the rest of it
+    if(!p.wet || p.w <= 0.0 || T.y <= T.x) return col;
+    loop(k, KEEP(2 + FANS))
+    {
+        vec3 c;
+        Beam b = getStrand(ch, k, c);
+        if(b.p <= 0.0 || !b.wet) continue;
+        float l = lengthOf(b), sum = 0.0, gap = 0.0, wide = 0.0;
+        vec3 y = closest(b.o - p.ro, p.rd, b.d), e = b.o + l*b.d;
+        if(k > 1)
+        {
+            // the distance to the next one, as one sees it and on the floor
+            const int PER = SPECTRUM/FANS;
+            vec3 f = getRayOfFan(ch, PER*(k - 2)).xyz, g = getRayOfFan(ch, PER*(k - 1)).xyz;
+            gap = closest(b.o - p.ro, p.rd, f).x - closest(b.o - p.ro, p.rd, g).x;
+            wide = b.o.y*distance(f/f.y, g/g.y);
+        }
+        float d2 = y.x*y.x + sqr(BEAM_RADIUS) + gap*gap/30.0;
+        if(d2 < RAD*RAD)
+        {
+            float r = sqrt(RAD*RAD - d2), sn = 1.0/y.y, x0 = max(-r, (T.x - y.z)*sn), x1 = min(r, (T.y - y.z)*sn), z0 = dot(p.ro + y.z*p.rd - b.o, b.d), cs = dot(p.rd, b.d), lastA = 0.0, lastx = 0.0;
+            vec2 last = vec2(0.0);
+            float u0 = sign(x0)*sqrt(abs(x0)), u1 = sign(x1)*sqrt(abs(x1)); // closer together near the beam
+            const int n = 4;
+            if(x1 > x0 + 1e-5) range(i, 0, n)
+            {
+                float u = mix(u0, u1, float(i)/float(n)), x = u*abs(u), h = sqrt(d2 + x*x), t = y.z + x*y.y, z = z0 + cs*x*y.y;
+                float A = (atan((l - z)/h) + atan(z/h))*exp(-FOG*(clamp(z, 0.0, l) + 1.6*h))*through(p, t)*inGrid(p.ro + t*p.rd);
+                vec2 v = sumNear(x, d2);
+                float a = (A - lastA)/(x - lastx);
+                if(i > 0) sum += (A - a*x)*(v.x - last.x) + a*(v.y - last.y);
+                lastA = A; lastx = x; last = v;
+            }
+            sum *= y.y*FOG*ALBEDO/(4.0*PI);
+        }
+        if(b.d.y < 0.0)
+        {
+            vec3 u = p.ro - e;
+            float t = -dot(u, p.rd), h = u.y + t*p.rd.y;
+            d2 = dot(u, u) - t*t + sqr(BEAM_RADIUS) + wide*wide/30.0;
+            float r = sqrt(max(RAD*RAD - d2, 0.0)), x0 = max(-r, T.x - t), x1 = min(r, T.y - t), lastx = x0, last = sumSpot(x0, h, p.rd.y, d2);
+            if(d2 < RAD*RAD && x1 > x0) range(i, 1, 3)
+            {
+                float x = mix(x0, x1, float(i)/3.0), v = sumSpot(x, h, p.rd.y, d2);
+                sum += FLOOR/PI*inGrid(e)*exp(-FOG*(l + sqrt(d2 + .25*sqr(x + lastx))))*(v - last)*through(p, t + .5*(x + lastx));
+                lastx = x; last = v;
+            }
+        }
+        col += c*sum;
+    }
+    return p.w*FOG*ALBEDO/(4.0*PI)*col;
+}
+
+// And what falls from the fog around the laser on the floor at x
+vec3 glowOnFloor(sampler2D ch, vec3 x)
+{
+    vec3 col = vec3(0.0);
+    loop(k, KEEP(2 + FANS))
+    {
+        vec3 c;
+        Beam b = getStrand(ch, k, c);
+        if(b.p <= 0.0 || !b.wet || b.d.y >= 0.0) continue;
+        float l = lengthOf(b);
+        vec3 v = b.o + l*b.d - x;
+        float s = dot(v, b.d), h = sqrt(max(dot(v, v) - s*s, 0.0) + sqr(BEAM_RADIUS));
+        if(h < RAD) col += inGrid(x)*c*FOG*ALBEDO/(4.0*PI)*exp(-FOG*(l + h))*-b.d.y*(length(v) + s)/h*(1.0/h - K(h));
+    }
+    return col;
 }
 
 // Light that comes from a beam to the camera, in closed form: a gaussian across it, focused by the waves

@@ -20,10 +20,6 @@ void controller( out vec4 o, in vec2 p )
     vec3 cp = get(CamP).xyz;
     vec4 ca = get(CamA);
     
-    float mode = 0.0;
-    if(pressed(keyN) || get(Key).x != lightKey()) mode = 1.0;
-    if(pressed(keyR) || get(PrevMouse).zw != iResolution.xy) mode = 2.0;
-    
     //initialization
     bool start = iFrame < 10;
     if(start)
@@ -32,7 +28,6 @@ void controller( out vec4 o, in vec2 p )
         vec3 z = normalize(vec3(.508, .074, -.858));
         ca = aa2q(vec3(0,1,0), -.5*atan(z.x, z.z));
         ca = qq2q(ca, aa2q(getCam(ca)*vec3(1,0,0), .5*asin(z.y)));
-        mode = 2.0;
         
         //laser
         vec3 rd = normalize(vec3(.555, -.8, .23));
@@ -78,17 +73,10 @@ void controller( out vec4 o, in vec2 p )
         if(p.x == RayD) o = vec4(cam*vec3(0,0,1), 0);
     }
     
-    if(p.x == CamP) o = vec4(cp, mode);
+    if(p.x == CamP) o = vec4(cp, 0.0);
     if(p.x == CamA) o = ca;
     if(p.x == CamV) o = vec4(cv, 0.0);
-    if(p.x == PrevMouse) o = vec4(iMouse.xy, iResolution.xy);
-    if(p.x == Key) o = vec4(lightKey());
-    
-    //frames in the grid
-    mode = get(CamP).w;
-    float m = get(Samples).x + 1.0;
-    if(p.x == Samples) o = vec4(iFrame == 0 || mode == 2.0 ? 0.0 : mode == 1.0 ? min(m, 8.0) : m);
-    
+    if(p.x == PrevMouse) o = vec4(iMouse.xy, 0.0, 0.0);
     //P stops the waves
     vec4 t = get(Time);
     bool key = pressed(keyP);

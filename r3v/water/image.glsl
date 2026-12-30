@@ -139,7 +139,7 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     {
         Part p = part[i];
         if(p.w < 1e-3) continue;
-        col += p.w*ALBEDO/(4.0*PI)*connectGrid(iChannel3, p);
+        col += p.w*ALBEDO/(4.0*PI)*connectGrid(iChannel3, p) + connectGlow(iChannel2, p);
         vec2 x = vec2(0.0), w = x;
         vec3 light = vec3(0.0);
         bool atFloor = p.wet && p.rd.y < 0.0;
@@ -147,7 +147,7 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
         {
             x = p.ro.xz + p.T.y*p.rd.xz;
             w = pixel*p.T.y*(1.0 + abs(p.rd.xz)*(1.0/max(-p.rd.y, .02) - 1.0));
-            light = lightAt(0.0)*connectFloor(x, w) + FloorLight(iChannel3, x);
+            light = lightAt(0.0)*connectFloor(x, w) + FloorLight(iChannel3, x) + glowOnFloor(iChannel2, vec3(x, 0).xzy);
         }
         loop(k, KEEP(3))
         {
