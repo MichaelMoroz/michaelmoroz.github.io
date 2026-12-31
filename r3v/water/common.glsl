@@ -85,7 +85,7 @@
 #define LASERS (2 + COLORS)
 //rows of Buffer B with the laser, above the light from above
 #define LASER_ROW (PARTS*VOLUMES + 2)
-//columns of Buffer B with how sharp the light volumes are, beside the light from above
+//columns of Buffer B with how sharp the light volumes are and their bounds on the floor, beside the light from above
 #define SHARP_COLUMN (PARTS*VOLUMES + 2)
 
 //beam list grid
@@ -93,7 +93,8 @@
 //pixels with the list of a voxel, there are 8 light volumes in each. MAX_LIST_SIZE only if the buffer is large enough
 //after the last layer is the floor. It is visible directly, so its lists have all of the light volumes
 #define MAX_LIST_SIZE 8
-#define FLOOR_LIST_SIZE 13
+#define MIN_FLOOR_LIST_SIZE 13
+#define MAX_FLOOR_LIST_SIZE 32
 
 //grid of the scattered light, the last layer is the light on the floor
 #define VOXEL_SIZE (WATER_LEVEL/8.0)
@@ -114,7 +115,7 @@ const float CamP = 0.,     //camera position
 #define get(i) LOAD(ch0, ivec2(i,0))
 
 vec2 size2d;
-int listSize;
+int listSize, floorListSize;
 
 void InitGrid(vec2 iR)
 {
@@ -122,8 +123,9 @@ void InitGrid(vec2 iR)
     
     //the lists use the space that is left
     ivec2 layers = ivec2(size2d/beams3d.xy);
-    int n = int(beams3d.z);
-    listSize = clamp((layers.x*layers.y - FLOOR_LIST_SIZE - n)/n, 1, MAX_LIST_SIZE);
+    int n = int(beams3d.z), space = layers.x*layers.y - n;
+    listSize = clamp((space - MIN_FLOOR_LIST_SIZE)/n, 1, MAX_LIST_SIZE);
+    floorListSize = clamp(space - n*listSize, MIN_FLOOR_LIST_SIZE, MAX_FLOOR_LIST_SIZE);
 }
 
 float sqr(float x)
@@ -475,13 +477,13 @@ LightVolume getPart(sampler2D ch, ivec2 id, int i)
     return v;
 }
 
-vec2 atDepth(vec4 ray, float depth) { return ray.xy + depth*ray.zw; }
 
-//smallest square around the light volume at some depth, xy = min, zw = max
-vec4 Bounds(LightVolume v, float depth)
+//smallest square around all rays of light volume number id at some depth, xy = min, zw = max
+vec4 getBounds(sampler2D ch, ivec2 id, float depth)
 {
-    vec2 a = atDepth(v.a, depth), b = atDepth(v.b, depth), c = atDepth(v.c, depth), d = atDepth(v.d, depth);
-    return vec4(min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE;
+    vec4 onFloor = LOAD(ch, ivec2(SHARP_COLUMN, 3*VOLUMES) + id);
+    return mix(vec4(x, x + VOLUME_SIZE), onFloor, depth/WATER_LEVEL);
 }
 
 //How much of light volume number id is integrated analytically, the rest is in the linear functions of the voxels. z = layer

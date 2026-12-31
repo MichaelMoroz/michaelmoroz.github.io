@@ -24,14 +24,14 @@ void mainImage( out vec4 o, in vec2 fragCoord )
         n = layer - listSize*int(p.z);
     }
     bool isFloor = p.z == beams3d.z;
-    int size = isFloor ? FLOOR_LIST_SIZE : listSize;
+    int size = isFloor ? floorListSize : listSize;
     if(n >= size) return;
     
-    //most lists only need their first pixel. The next one is only filled if the one before it was nearly full in the last frame
+    //most lists only need their first pixel. They can get twice as long each frame, if they were nearly full in the last one
     int list[8] = int[8](NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME);
     ivec2 id;
     if(n >= 0) o = packList(list);
-    if(n > 0 && !unpackList(getList(ch2, p, n - 1), 4, id)) return;
+    if(n > 0 && !unpackList(getList(ch2, p, n/2), 4, id)) return;
 
     vec3 pos = fromBeams(p);
     vec4 box = vec4(pos.xz - 0.5*BEAM_VOXEL.xy, pos.xz + 0.5*BEAM_VOXEL.xy);
@@ -49,12 +49,7 @@ void mainImage( out vec4 o, in vec2 fragCoord )
     {
         id = center + ivec2(i, j);
         if(min(id.x, id.y) < 0 || max(id.x, id.y) >= VOLUMES) continue;
-        vec2 x = VOLUME_SIZE*(vec2(id) + 0.5) - LIGHT_SIZE;
-        vec2 dx = abs(x + depth*LOAD(ch1, PARTS*id + PARTS/2).xy - pos.xz);
-        if(max(dx.x, dx.y) > 5.0*VOLUME_SIZE) continue;
-
-        LightVolume v = getVolume(ch1, id);
-        vec4 b0 = Bounds(v, top), b1 = Bounds(v, bottom);
+        vec4 b0 = getBounds(ch1, id, top), b1 = getBounds(ch1, id, bottom);
         if(Overlap(vec4(min(b0.xy, b1.xy), max(b0.zw, b1.zw)), box) == 0.0) continue;
         
         float sharp = isFloor ? 1.0 : getSharpness(ch1, id, p.z);
@@ -69,10 +64,10 @@ void mainImage( out vec4 o, in vec2 fragCoord )
         }
         
         //how much of the rest is in the voxel, and where, x and y = -0.5 to 0.5
-        vec4 b = Bounds(v, depth);
+        vec4 b = getBounds(ch1, id, depth);
         float amount = (1.0 - sharp)*Overlap(b, box);
         vec2 middle = 0.5*(max(b.xy, box.xy) + min(b.zw, box.zw)) - pos.xz;
-        light += amount*LightInWater(v.a.x + 0.5*VOLUME_SIZE, 0.0);
+        light += amount*LightInWater(VOLUME_SIZE*(float(id.x) + 0.5) - LIGHT_SIZE, 0.0);
         moment += amount*vec3(middle/BEAM_VOXEL.xy, 1.0);
     }
     light *= sqr(VOLUME_SIZE)/(BEAM_VOXEL.x*BEAM_VOXEL.y)*exp(-FOG*depth);

@@ -1,6 +1,6 @@
 //light rays. xy = where it goes through the surface, zw = how much it moves aside per metre of depth
 //4 of them are a light volume. Above them is a column for each one of the laser: 4 light rays, and the beam in the middle
-//Beside them is how sharp the light volumes are at each layer of the beam list grid
+//Beside them is how sharp the light volumes are at each layer of the beam list grid, and their bounds on the floor
 
 vec4 LightRay(vec3 p, vec3 rd)
 {
@@ -92,17 +92,33 @@ vec4 LayerSharpness(LightVolume v, float layer)
     return sharp;
 }
 
+//smallest square around all light rays, also the ones of the parts
+vec4 FloorBounds(ivec2 id)
+{
+    vec4 bounds = vec4(1e6, 1e6, -1e6, -1e6);
+    range(i, 0, PARTS) range(j, 0, PARTS)
+    {
+        ivec2 k = PARTS*id + ivec2(i, j);
+        vec2 x = VOLUME_SIZE/float(PARTS)*vec2(k) - LIGHT_SIZE + WATER_LEVEL*RayFromAbove(k);
+        bounds = vec4(min(bounds.xy, x), max(bounds.zw, x));
+    }
+    return bounds;
+}
+
 void mainImage( out vec4 o, in vec2 fragCoord )
 {
     InitGrid(R);
     ivec2 p = ivec2(fragCoord);
     o = vec4(0.0);
+    if(p.x >= SHARP_COLUMN + VOLUMES || p.y >= 4*VOLUMES) return;
     if(p.x <= PARTS*VOLUMES && p.y <= PARTS*VOLUMES) o = vec4(RayFromAbove(p), RayFromAbove(p + ivec2(PARTS, 0)));
     ivec2 id = p - ivec2(SHARP_COLUMN, 0);
-    if(id.x >= 0 && id.x < VOLUMES && id.y < 3*VOLUMES)
+    int part = id.y/VOLUMES;
+    id.y %= VOLUMES;
+    if(id.x >= 0 && id.x < VOLUMES)
     {
-        LightVolume v = TraceVolume(ivec2(id.x, id.y % VOLUMES));
-        o = LayerSharpness(v, float(3*(id.y/VOLUMES)));
+        if(part < 3) o = LayerSharpness(TraceVolume(id), float(3*part));
+        if(part == 3) o = FloorBounds(id);
     }
     int row = p.y - LASER_ROW;
     if(p.x >= LASERS || row < 0 || row > 6) return;

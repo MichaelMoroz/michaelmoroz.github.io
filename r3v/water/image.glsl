@@ -69,9 +69,16 @@ float LinePart(vec4 X, vec4 t, float mint, float maxt)
     return max(min(t1, maxt) - max(t0, mint), 0.0)/(t1 - t0);
 }
 
+//where the camera ray goes through it, from 0 = the side with the rays a and d, to 1 = b and c
+float LineSide(vec4 X)
+{
+    float dx = X.y + X.z - X.x - X.w, dy = X.z + X.w - X.x - X.y;
+    return clamp(0.5 - 2.0*avg(X)*dx/(dx*dx + dy*dy + 1e-12), 0.0, 1.0);
+}
+
 //integral of a light volume along the camera ray, if all of its light is 1
-//tail = how many times its size the blur is still visible, td = distance to it
-float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td)
+//tail = how many times its size the blur is still visible, td = distance to it, side = LineSide
+float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td, out float side)
 {
     //position and velocity of the light rays relative to the camera ray
     float depth = WATER_LEVEL - ray.ro.y;
@@ -93,6 +100,7 @@ float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td)
     float w = ray.w + ray.pix*td;
     if(minv(X) > tail*w || maxv(X) < -tail*w) return 0.0;
     
+    side = LineSide(X);
     vec4 t = td - (x*avgv.x + y*avgv.y)/v2;
     return Trapezoid(X, w)*LinePart(X, t, ray.mint, ray.maxt)/sqrt(v2);
 }
@@ -101,11 +109,11 @@ float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td)
 vec3 AnalyticLight(ivec2 id, Ray ray)
 {
     LightVolume v = getVolume(ch1, id);
-    float td;
-    float light = AnalyticVolume(v, ray, 3.0, td);
+    float td, side;
+    float light = AnalyticVolume(v, ray, 3.0, td, side);
     if(light == 0.0) return vec3(0.0);
     float depth = WATER_LEVEL - ray.ro.y - td*ray.rd.y;
-    return sqr(VOLUME_SIZE)*light*getSharpness(ch1, id, depth/BEAM_VOXEL.z)*LightInWater(0.5*(v.a.x + v.c.x), depth);
+    return sqr(VOLUME_SIZE)*light*getSharpness(ch1, id, depth/BEAM_VOXEL.z)*LightInWater(v.a.x + side*VOLUME_SIZE, depth);
 }
 
 //how much of a blurred point at 0 is in a triangle, also a sum over the edges. x = that, y = area*2
@@ -123,7 +131,8 @@ vec2 PointInTriangle(vec3 x, vec3 y, float w)
 }
 
 //light volume at a point on the floor, dir = direction of the camera ray, w = size of the pixel along dir and beside it
-float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w)
+//side = where the point is in it, from 0 = the side with the rays a and d, to 1 = b and c
+float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w, out float side)
 {
     mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
     vec4 x = rays[0] + (WATER_LEVEL - p.y)*rays[2] - p.x;
@@ -132,8 +141,13 @@ float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w)
     //rotated and squeezed along dir, so that the pixel is round
     float k = w.y/w.x;
     vec4 X = k*(x*dir.x + y*dir.y), Y = y*dir.x - x*dir.y;
+    side = 0.5;
     float r = 4.0*w.y;
     if(minv(X) > r || maxv(X) < -r || minv(Y) > r || maxv(Y) < -r) return 0.0;
+    vec2 dx = vec2(X.y + X.z - X.x - X.w, Y.y + Y.z - Y.x - Y.w);
+    vec2 dy = vec2(X.z + X.w - X.x - X.y, Y.z + Y.w - Y.x - Y.y);
+    float area = dx.x*dy.y - dx.y*dy.x;
+    side = clamp(0.5 - 2.0*(avg(X)*dy.y - avg(Y)*dy.x)/(area + 1e-12), 0.0, 1.0);
     vec2 light = PointInTriangle(X.xyz, Y.xyz, w.y) + PointInTriangle(X.xzw, Y.xzw, w.y);
     return 2.0*k*light.x/(light.y + 1e-12);
 }
@@ -145,18 +159,24 @@ vec3 AnalyticFloor(vec3 p, vec2 dir, vec2 w)
     if(max(abs(p.x), abs(p.z)) > LIGHT_SIZE + REACH) return col;
     vec4 list;
     ivec2 id;
-    loop(i, 8*FLOOR_LIST_SIZE)
+    loop(i, 8*floorListSize)
     {
         if((i & 7) == 0) list = getList(ch2, vec3(v.xy, beams3d.z), i >> 3);
         if(!unpackList(list, i & 7, id)) break;
         
-        //the parts can be a bit further outside
-        vec4 bounds = Bounds(getVolume(ch1, id), WATER_LEVEL);
-        float r = 0.1*VOLUME_SIZE + 2.0*w.x;
+        vec4 bounds = getBounds(ch1, id, WATER_LEVEL);
+        float r = 2.0*w.x;
         if(any(lessThan(p.xz + r, bounds.xy)) || any(greaterThan(p.xz - r, bounds.zw))) continue;
-        float light = 0.0;
-        loop(j, PARTS*PARTS) light += AnalyticPoint(getPart(ch1, id, j), p, dir, w);
-        col += light*LightInWater(VOLUME_SIZE*(float(id.x) + 0.5) - LIGHT_SIZE, WATER_LEVEL);
+        float light = 0.0, x = 0.0, side;
+        loop(j, PARTS*PARTS)
+        {
+            float part = AnalyticPoint(getPart(ch1, id, j), p, dir, w, side);
+            light += part;
+            x += part*(float(j % PARTS) + side);
+        }
+        if(light == 0.0) continue;
+        x = VOLUME_SIZE*(float(id.x) + x/(light*float(PARTS))) - LIGHT_SIZE;
+        col += light*LightInWater(x, WATER_LEVEL);
     }
     return sqr(VOLUME_SIZE/float(PARTS))*col;
 }
@@ -229,9 +249,9 @@ LightVolume getLaser(int i)
 //light volume of the laser along the camera ray
 vec3 LaserVolume(int i, Beam b, Ray ray)
 {
-    float td;
+    float td, side;
     ray.w += 0.5*BEAM_RADIUS;
-    float light = AnalyticVolume(getLaser(i), ray, 16.0, td);
+    float light = AnalyticVolume(getLaser(i), ray, 16.0, td, side);
     vec3 p = ray.ro + td*ray.rd;
     float s = dot(p - b.ro, b.rd);
     if(light == 0.0 || s < -0.02) return vec3(0.0); //not visible, or behind the laser
@@ -321,7 +341,8 @@ vec3 FloorLight(vec3 p, vec3 rd, float pix)
         //the spot of the beam, and the light that the fog scatters from the beam to the floor
         float len = getLength(b), r = distance(p, b.ro + len*b.rd);
         float light = FOG*PHASE*SpotLight(b.ro - p, b.rd, 0.0, len, false)*Absorption(r, true);
-        if(r < 0.1) light += AnalyticPoint(getLaser(i), p, dir, w);
+        float side;
+        if(r < 0.1) light += AnalyticPoint(getLaser(i), p, dir, w, side);
         col += b.light*light*Absorption(len, true);
     }
     return col;
