@@ -1,5 +1,6 @@
 //light rays. xy = where it goes through the surface, zw = how much it moves aside per metre of depth
 //4 of them are a light volume. Above them is a column for each one of the laser: 4 light rays, and the beam in the middle
+//Beside them is how sharp the light volumes are at each layer of the beam list grid
 
 vec4 LightRay(vec3 p, vec3 rd)
 {
@@ -42,12 +43,67 @@ Beam TraceLaser(int i, vec2 side)
     return Beam(ro, refr, (1.0 - kS)*light*spectrum(w)/float(COLORS), !inWater);
 }
 
+//area at the 4 corners of a light volume
+vec4 Area(LightVolume v, float depth)
+{
+    mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
+    vec4 x = rays[0] + depth*rays[2], y = rays[1] + depth*rays[3];
+    return (x.yzwx - x)*(y.wxyz - y) - (y.yzwx - y)*(x.wxyz - x);
+}
+
+//1 = the light has an edge here that is sharper than a voxel. That's where the light volumes fold over, or where the light ends
+//This has to be smooth, or you would see the single light volumes
+float Sharpness(LightVolume v, float depth)
+{
+    vec4 area = Area(v, depth);
+    if(avg(area) < 0.0) area = -area;
+    if(minv(area) <= 0.0) return 1.0; //turned inside out
+    
+    //the width goes down to 0 at the fold, so this is how far away it is
+    float a = minv(area)/VOLUME_SIZE, b = maxv(area)/VOLUME_SIZE;
+    float fold = 0.5*a*a/(b - a + 1e-6);
+    vec2 side = LIGHT_SIZE - 0.5*abs(v.a.xy + v.c.xy);
+    float edge = min(side.x, side.y);
+    return max(1.0 - smoothstep(0.01, 0.05, fold/BEAM_VOXEL.x), 1.0 - smoothstep(0.5, 2.5, edge/VOLUME_SIZE));
+}
+
+LightVolume TraceVolume(ivec2 id)
+{
+    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE, y = x + VOLUME_SIZE;
+    LightVolume v;
+    v.a = vec4(x, RayFromAbove(PARTS*id));
+    v.b = vec4(y.x, x.y, RayFromAbove(PARTS*(id + ivec2(1, 0))));
+    v.c = vec4(y, RayFromAbove(PARTS*(id + 1)));
+    v.d = vec4(x.x, y.y, RayFromAbove(PARTS*(id + ivec2(0, 1))));
+    return v;
+}
+
+//of 4 layers of the beam list grid
+vec4 LayerSharpness(LightVolume v, float layer)
+{
+    //also between the layers, so that no fold is missed
+    vec4 sharp = vec4(0.0);
+    range(i, -4, 16)
+    {
+        float z = 0.25*float(i);
+        vec4 weight = max(1.0 - abs(z - vec4(0, 1, 2, 3)), 0.0);
+        sharp = max(sharp, weight*Sharpness(v, max(layer + z, 0.0)*BEAM_VOXEL.z));
+    }
+    return sharp;
+}
+
 void mainImage( out vec4 o, in vec2 fragCoord )
 {
     InitGrid(R);
     ivec2 p = ivec2(fragCoord);
     o = vec4(0.0);
     if(p.x <= PARTS*VOLUMES && p.y <= PARTS*VOLUMES) o = vec4(RayFromAbove(p), RayFromAbove(p + ivec2(PARTS, 0)));
+    ivec2 id = p - ivec2(SHARP_COLUMN, 0);
+    if(id.x >= 0 && id.x < VOLUMES && id.y < 3*VOLUMES)
+    {
+        LightVolume v = TraceVolume(ivec2(id.x, id.y % VOLUMES));
+        o = LayerSharpness(v, float(3*(id.y/VOLUMES)));
+    }
     int row = p.y - LASER_ROW;
     if(p.x >= LASERS || row < 0 || row > 6) return;
     

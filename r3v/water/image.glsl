@@ -70,8 +70,8 @@ float LinePart(vec4 X, vec4 t, float mint, float maxt)
 }
 
 //integral of a light volume along the camera ray, if all of its light is 1
-//tail = how many times its size the blur is still visible, td = distance to it, area = at its corners
-float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td, out vec4 area)
+//tail = how many times its size the blur is still visible, td = distance to it
+float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td)
 {
     //position and velocity of the light rays relative to the camera ray
     float depth = WATER_LEVEL - ray.ro.y;
@@ -93,7 +93,6 @@ float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td, out vec4 
     float w = ray.w + ray.pix*td;
     if(minv(X) > tail*w || maxv(X) < -tail*w) return 0.0;
     
-    area = Area(x, y);
     vec4 t = td - (x*avgv.x + y*avgv.y)/v2;
     return Trapezoid(X, w)*LinePart(X, t, ray.mint, ray.maxt)/sqrt(v2);
 }
@@ -103,11 +102,10 @@ vec3 AnalyticLight(ivec2 id, Ray ray)
 {
     LightVolume v = getVolume(ch1, id);
     float td;
-    vec4 area;
-    float light = AnalyticVolume(v, ray, 3.0, td, area);
+    float light = AnalyticVolume(v, ray, 3.0, td);
     if(light == 0.0) return vec3(0.0);
     float depth = WATER_LEVEL - ray.ro.y - td*ray.rd.y;
-    return sqr(VOLUME_SIZE)*light*Sharpness(v, area)*LightInWater(0.5*(v.a.x + v.c.x), depth);
+    return sqr(VOLUME_SIZE)*light*getSharpness(ch1, id, depth/BEAM_VOXEL.z)*LightInWater(0.5*(v.a.x + v.c.x), depth);
 }
 
 //how much of a blurred point at 0 is in a triangle, also a sum over the edges. x = that, y = area*2
@@ -181,11 +179,11 @@ vec3 IntegrateRay(Ray ray)
     vec4 list;
     ivec2 id;
     float fog;
-    int n = 8*LIST_SIZE; //where in the list
+    int n = 8*listSize; //where in the list
     loop(i, 1024)
     {
         //ray-ray
-        if(n < 8*LIST_SIZE)
+        if(n < 8*listSize)
         {
             if((n & 7) == 0) list = getList(ch2, voxel, n >> 3);
             if(unpackList(list, n & 7, id))
@@ -213,7 +211,7 @@ vec3 IntegrateRay(Ray ray)
         if(!ray.inWater) light.xyz += LightAbove(p, BEAM_VOXEL.x);
         fog = FogDensity(p, ray.inWater)*Absorption(t - ray.mint, ray.inWater);
         col += fog*light.xyz*(part.maxt - part.mint);
-        n = light.w > 0.0 ? 0 : 8*LIST_SIZE;
+        n = light.w > 0.0 ? 0 : 8*listSize;
     }
     return col;
 }
@@ -232,9 +230,8 @@ LightVolume getLaser(int i)
 vec3 LaserVolume(int i, Beam b, Ray ray)
 {
     float td;
-    vec4 area;
     ray.w += 0.5*BEAM_RADIUS;
-    float light = AnalyticVolume(getLaser(i), ray, 16.0, td, area);
+    float light = AnalyticVolume(getLaser(i), ray, 16.0, td);
     vec3 p = ray.ro + td*ray.rd;
     float s = dot(p - b.ro, b.rd);
     if(light == 0.0 || s < -0.02) return vec3(0.0); //not visible, or behind the laser

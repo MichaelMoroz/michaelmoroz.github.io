@@ -85,12 +85,14 @@
 #define LASERS (2 + COLORS)
 //rows of Buffer B with the laser, above the light from above
 #define LASER_ROW (PARTS*VOLUMES + 2)
+//columns of Buffer B with how sharp the light volumes are, beside the light from above
+#define SHARP_COLUMN (PARTS*VOLUMES + 2)
 
 //beam list grid
-#define beams3d vec3(52, 52, 8)
-//pixels with the list of a voxel, there are 8 light volumes in each
+#define beams3d vec3(52, 52, 10)
+//pixels with the list of a voxel, there are 8 light volumes in each. MAX_LIST_SIZE only if the buffer is large enough
 //after the last layer is the floor. It is visible directly, so its lists have all of the light volumes
-#define LIST_SIZE 3
+#define MAX_LIST_SIZE 8
 #define FLOOR_LIST_SIZE 13
 
 //grid of the scattered light, the last layer is the light on the floor
@@ -112,10 +114,16 @@ const float CamP = 0.,     //camera position
 #define get(i) LOAD(ch0, ivec2(i,0))
 
 vec2 size2d;
+int listSize;
 
 void InitGrid(vec2 iR)
 {
     size2d = iR;
+    
+    //the lists use the space that is left
+    ivec2 layers = ivec2(size2d/beams3d.xy);
+    int n = int(beams3d.z);
+    listSize = clamp((layers.x*layers.y - FLOOR_LIST_SIZE - n)/n, 1, MAX_LIST_SIZE);
 }
 
 float sqr(float x)
@@ -476,26 +484,13 @@ vec4 Bounds(LightVolume v, float depth)
     return vec4(min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
 }
 
-//area at the 4 corners of a light volume
-vec4 Area(vec4 x, vec4 y)
+//How much of light volume number id is integrated analytically, the rest is in the linear functions of the voxels. z = layer
+//Both are interpolated between the layers, so together they are always all of the light
+float getSharpness(sampler2D ch, ivec2 id, float z)
 {
-    return (x.yzwx - x)*(y.wxyz - y) - (y.yzwx - y)*(x.wxyz - x);
-}
-
-//how much of a light volume is integrated analytically, the rest is in the linear functions of the voxels
-//1 = the light has an edge here that is sharper than a voxel. That's where the light volumes fold over, or where the light ends
-//This has to be smooth, or you would see the single light volumes
-float Sharpness(LightVolume v, vec4 area)
-{
-    if(avg(area) < 0.0) area = -area;
-    if(minv(area) <= 0.0) return 1.0; //turned inside out
-    
-    //the width goes down to 0 at the fold, so this is how far away it is
-    float a = minv(area)/VOLUME_SIZE, b = maxv(area)/VOLUME_SIZE;
-    float fold = 0.5*a*a/(b - a + 1e-6);
-    vec2 side = LIGHT_SIZE - 0.5*abs(v.a.xy + v.c.xy);
-    float edge = min(side.x, side.y);
-    return max(1.0 - smoothstep(0.01, 0.05, fold/BEAM_VOXEL.x), 1.0 - smoothstep(0.5, 2.5, edge/VOLUME_SIZE));
+    int i = min(int(z)/3, 2); //a pixel has 4 layers, the last one is also the first one of the next pixel
+    vec4 sharp = LOAD(ch, ivec2(SHARP_COLUMN, i*VOLUMES) + id);
+    return dot(sharp, max(1.0 - abs(z - float(3*i) - vec4(0, 1, 2, 3)), 0.0));
 }
 
 //The smooth light in a voxel is a linear function: light*(1 + dot(slope, x)), x = from -0.5 to 0.5
@@ -550,7 +545,7 @@ bool unpackList(vec4 list, int i, out ivec2 id)
 //the lists are behind the layers with the smooth light
 vec4 getList(sampler2D ch, vec3 p, int i)
 {
-    return LOAD(ch, dim2from3(vec3(p.xy, beams3d.z + float(LIST_SIZE)*p.z + float(i)), beams3d));
+    return LOAD(ch, dim2from3(vec3(p.xy, beams3d.z + float(listSize)*p.z + float(i)), beams3d));
 }
 
 // --- laser ---

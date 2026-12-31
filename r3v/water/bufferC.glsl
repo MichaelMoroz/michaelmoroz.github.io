@@ -9,19 +9,6 @@ float Overlap(vec4 bounds, vec4 box)
     return x.x*x.y;
 }
 
-vec4 AreaAt(LightVolume v, float depth)
-{
-    mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
-    return Area(rays[0] + depth*rays[2], rays[1] + depth*rays[3]);
-}
-
-//somewhere between top and bottom
-bool isSharp(LightVolume v, float top, float bottom)
-{
-    vec4 a = AreaAt(v, top), b = AreaAt(v, bottom), c = AreaAt(v, 0.5*(top + bottom));
-    return avg(a)*avg(b) < 0.0 || Sharpness(v, a) + Sharpness(v, b) + Sharpness(v, c) > 0.0;
-}
-
 void mainImage( out vec4 o, in vec2 fragCoord )
 {
     InitGrid(R);
@@ -33,11 +20,11 @@ void mainImage( out vec4 o, in vec2 fragCoord )
     int layer = int(p.z - beams3d.z), n = -1;
     if(layer >= 0)
     {
-        p.z = min(float(layer/LIST_SIZE), beams3d.z);
-        n = layer - LIST_SIZE*int(p.z);
+        p.z = min(float(layer/listSize), beams3d.z);
+        n = layer - listSize*int(p.z);
     }
     bool isFloor = p.z == beams3d.z;
-    int size = isFloor ? FLOOR_LIST_SIZE : LIST_SIZE;
+    int size = isFloor ? FLOOR_LIST_SIZE : listSize;
     if(n >= size) return;
     
     //most lists only need their first pixel. The next one is only filled if the one before it was nearly full in the last frame
@@ -70,8 +57,9 @@ void mainImage( out vec4 o, in vec2 fragCoord )
         vec4 b0 = Bounds(v, top), b1 = Bounds(v, bottom);
         if(Overlap(vec4(min(b0.xy, b1.xy), max(b0.zw, b1.zw)), box) == 0.0) continue;
         
-        float sharp = isFloor ? 1.0 : Sharpness(v, AreaAt(v, depth));
-        if(isFloor || isSharp(v, top, bottom))
+        float sharp = isFloor ? 1.0 : getSharpness(ch1, id, p.z);
+        bool isSharp = isFloor || getSharpness(ch1, id, p.z - 0.5) + getSharpness(ch1, id, p.z + 0.5) > 0.0; //anywhere in the voxel
+        if(isSharp)
         {
             int k = count - 8*n;
             if(n >= 0 && k >= 0 && k < 8) list[k] = volumeNumber(id);
