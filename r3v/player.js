@@ -8,7 +8,7 @@ const PASSES = {
   image: ['bufferA', 'bufferB', 'bufferC', 'bufferD']
 };
 const BUFFERS = Object.keys(PASSES).filter(name => name != 'image');
-const KEYS = 'WASDQENBPR', STEP = 1000 / 60, MAX_WIDTH = 1280, MIN_WIDTH = 640;
+const KEYS = 'WASDQENBPR', STEP = 1000 / 60, MIN_WIDTH = 640, START_WIDTH = 1280, MAX_WIDTH = 2560;
 const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform vec3 iResolution; uniform float iTime; uniform int iFrame; uniform vec4 iMouse;
@@ -49,7 +49,7 @@ class Toy {
   update() {
     const run = this.wanted && (this.visible || document.fullscreenElement == this.canvas) && !document.hidden;
     if (run && !this.loading) this.loading = this.load().catch(e => { console.error(e); this.fail(); });
-    if (run && this.ready && !this.running) { this.running = true; this.last = performance.now(); this.due = 0; this.timing = null; const id = this.id = (this.id ?? 0) + 1; requestAnimationFrame(t => this.loop(t, id)); }
+    if (run && this.ready && !this.running) { this.running = true; this.last = performance.now(); this.due = 0; const id = this.id = (this.id ?? 0) + 1; requestAnimationFrame(t => this.loop(t, id)); }
     if (!run) this.running = false;
   }
 
@@ -72,7 +72,7 @@ class Toy {
 
     this.keyboard = gl.createTexture();
     this.uploadKeys();
-    this.resize(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(this.canvas.clientWidth*devicePixelRatio))));
+    this.resize(Math.min(this.screenWidth(), START_WIDTH));
     this.ready = true;
     this.status.textContent = '';
     this.update();
@@ -87,11 +87,13 @@ class Toy {
     return { program, resolution: at('iResolution'), time: at('iTime'), frame: at('iFrame'), mouse: at('iMouse'), channels: [0, 1, 2, 3].map(i => at(`iChannel${i}`)), sliders: Object.keys(this.sliders).map(k => [k, at(`u_${k}`)]) };
   }
 
-  // two textures for each buffer: the last frame is read while the new one is drawn. Starts again from frame 0
+  // of the canvas, in pixels of the screen
+  screenWidth() { return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(this.canvas.clientWidth*devicePixelRatio))); }
+
+  // two textures for each buffer: the last frame is read while the new one is drawn
   resize(width) {
-    const gl = this.gl, height = Math.round(width*9/16);
-    for (const b of Object.values(this.buffers ?? {})) for (const t of b) { gl.deleteTexture(t.texture); gl.deleteFramebuffer(t.target); }
-    this.canvas.width = width; this.canvas.height = height; this.frame = 0;
+    const gl = this.gl, height = Math.round(width*9/16), last = this.buffers;
+    this.canvas.width = width; this.canvas.height = height;
     const create = () => {
       const texture = gl.createTexture(), target = gl.createFramebuffer();
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
@@ -101,6 +103,14 @@ class Toy {
       return { texture, target };
     };
     this.buffers = Object.fromEntries(BUFFERS.map(name => [name, [create(), create()]]));
+    if (!last) return;
+
+    // Buffer A has the camera and the waves, always at the same pixels. The light is computed from them again, a bounce in each step
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, last.bufferA[0].target); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.buffers.bufferA[0].target);
+    gl.blitFramebuffer(0, 0, MIN_WIDTH, MIN_WIDTH*9/16, 0, 0, MIN_WIDTH, MIN_WIDTH*9/16, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    for (const b of Object.values(last)) for (const t of b) { gl.deleteTexture(t.texture); gl.deleteFramebuffer(t.target); }
+    this.drawBuffer('bufferB');
+    for (let i = 0; i < 10; i++) this.drawBuffer('bufferD');
   }
 
   draw(name, target) {
@@ -112,8 +122,10 @@ class Toy {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  drawBuffer(name) { this.draw(name, this.buffers[name][1].target); this.buffers[name].reverse(); }
+
   step() {
-    for (const name of BUFFERS) { this.draw(name, this.buffers[name][1].target); this.buffers[name].reverse(); }
+    for (const name of BUFFERS) this.drawBuffer(name);
     this.draw('image', null);
     this.frame++;
   }
@@ -128,18 +140,28 @@ class Toy {
     this.due = Math.min(this.due - STEP, STEP);
     this.step();
     if (this.frame == 3) this.root.classList.add('toy-live');
-    this.adapt(now);
+    if (this.frame % 30 == 10) this.measure();
   }
 
-  // too slow: a smaller picture
-  adapt(now) {
-    this.timing ??= { frames: -10, start: now };
-    if (this.timing.frames++ == 0) this.timing.start = now;
-    if (this.timing.frames < 45 && now - this.timing.start < 4000) return;
-    const time = (now - this.timing.start)/Math.max(this.timing.frames - 1, 1), width = this.canvas.width;
-    this.timing = null;
-    if (time < 34) return;
-    if (width > MIN_WIDTH) this.resize(Math.max(MIN_WIDTH, Math.round(width*Math.max(.5, Math.sqrt(22/time)))));
+  // how long the GPU needs for a frame. The time between frames would also count when the browser holds them back
+  measure() {
+    const gl = this.gl, start = performance.now(), sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const check = () => {
+      if (gl.isContextLost()) return;
+      if (gl.clientWaitSync(sync, 0, 0) == gl.TIMEOUT_EXPIRED) return void setTimeout(check, 1);
+      gl.deleteSync(sync);
+      if (this.running) this.adapt(performance.now() - start);
+    };
+    setTimeout(check, 1);
+  }
+
+  // the resolution of the screen if the GPU is fast enough, or as much of it as fits in 16 ms
+  adapt(time) {
+    const last = this.canvas.width, most = this.screenWidth();
+    let width = Math.min(last, most);
+    if (time < 10 || time > 28) width = Math.min(most, Math.max(MIN_WIDTH, Math.round(last*Math.min(2, Math.max(.5, Math.sqrt(16/time))))));
+    if (width != last) { this.resize(width); this.step(); }
   }
 
   uploadKeys() {
