@@ -219,7 +219,7 @@ vec3 IntegrateRay(Ray ray)
     ivec2 id;
     float fog;
     int n = 8*listSize; //where in the list
-    loop(i, 1024)
+    loop(i, 4096)
     {
         //ray-ray
         if(n < 8*listSize)
@@ -394,7 +394,11 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     float maxt = MAX_DIST;
     if(rd.y < 0.0) maxt = min(-ro.y/rd.y, MAX_DIST);
     if(hit) maxt = td;
-    vec3 col = TraceRay(Ray(ro, rd, 0.0, maxt, 1e-5, pix, inWater));
+    
+    //the camera can be under the floor, then the ray starts at the floor
+    float mint = ro.y < 0.0 ? -ro.y/rd.y : 0.0;
+    vec3 col = vec3(0.0);
+    if(mint < maxt) col = TraceRay(Ray(ro, rd, mint, maxt, 1e-5, pix, inWater));
     
     if(hit)
     {
@@ -404,7 +408,7 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
         vec3 wave = ro + iWater(ch0, ro, rd, td)*rd;
         vec3 refl, refr;
         float kS = HitWater(ch0, wave.xz, rd, WATER_IOR, refl, refr);
-        float absorption = Absorption(td, inWater);
+        float absorption = Absorption(td - mint, inWater);
         loop(i, 2)
         {
             vec3 rd2 = i == 0 ? refr : refl;
@@ -415,5 +419,6 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
             col += absorption*k*TraceRay(Ray(p - td*rd2, rd2, td, maxt, 1e-5, pix, down));
         }
     }
+    col = max(col, 0.0); //rounding errors
     fragColor = vec4(HDRmapping(col, EXPOSURE) + (IGN(fragCoord) - 0.5)/255.0, 1.0); //half a step of 8 bits against banding
 }

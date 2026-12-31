@@ -27,11 +27,8 @@ void mainImage( out vec4 o, in vec2 fragCoord )
     int size = isFloor ? floorListSize : listSize;
     if(n >= size) return;
     
-    //most lists only need their first pixel. They can get twice as long each frame, if they were nearly full in the last one
     int list[8] = int[8](NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME, NO_VOLUME);
     ivec2 id;
-    if(n >= 0) o = packList(list);
-    if(n > 0 && !unpackList(getList(ch2, p, n/2), 4, id)) return;
 
     vec3 pos = fromBeams(p);
     vec4 box = vec4(pos.xz - 0.5*BEAM_VOXEL.xy, pos.xz + 0.5*BEAM_VOXEL.xy);

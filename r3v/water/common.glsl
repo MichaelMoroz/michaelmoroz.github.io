@@ -68,15 +68,17 @@
 #define WATER_IOR 1.3343
 //the mist above the water gets thinner with height
 #define MIST_HEIGHT 0.7
-//half of the width of the light from above and of the waves
+//half of the width of the light from above
 #define LIGHT_SIZE 0.7
 
 //the light from above is VOLUMES x VOLUMES light volumes. On the floor each one is split into PARTS x PARTS
 #define VOLUMES 60
 #define VOLUME_SIZE (2.0*LIGHT_SIZE/float(VOLUMES))
 #define PARTS 3
-//pixels of the wave simulation, one for each light ray
-#define WAVE_RES (PARTS*VOLUMES)
+//pixels of the wave simulation, one for each light ray, and some more around them
+#define WAVE_RES (PARTS*VOLUMES + 60)
+//half of the width of the waves. The water can't tilt at the walls, so the edges of the light would always stay straight there
+#define WAVE_SIZE (LIGHT_SIZE*float(WAVE_RES)/float(PARTS*VOLUMES))
 //the waves can't move the light further than this
 #define REACH 0.35
 
@@ -312,8 +314,8 @@ float Absorption(float td, bool inWater)
 float WaveHeight(sampler2D ch, vec2 x)
 {
     //the simulation, mirrored at its walls
-    vec2 p = 2.0*LIGHT_SIZE - abs(mod(x + LIGHT_SIZE, 4.0*LIGHT_SIZE) - 2.0*LIGHT_SIZE);
-    p = clamp(p/(2.0*LIGHT_SIZE)*float(WAVE_RES), 0.5, float(WAVE_RES) - 0.5);
+    vec2 p = 2.0*WAVE_SIZE - abs(mod(x + WAVE_SIZE, 4.0*WAVE_SIZE) - 2.0*WAVE_SIZE);
+    p = clamp(p/(2.0*WAVE_SIZE)*float(WAVE_RES), 0.5, float(WAVE_RES) - 0.5);
     float h = texture(ch, (p + vec2(0, 1))/size2d).x;
 
     //long standing waves
@@ -322,18 +324,18 @@ float WaveHeight(sampler2D ch, vec2 x)
     loop(i, 6)
     {
         vec2 k = modes[i].xy*PI/(2.0*LIGHT_SIZE);
-        vec2 wave = cos(k*(x + LIGHT_SIZE));
+        vec2 wave = cos(k*(x + WAVE_SIZE));
         h += 0.35*SWELL*modes[i].z*wave.x*wave.y*cos(0.5*sqrt(9.8*length(k))*t + float(i*i));
     }
     
-    //they fade out beside the light
-    vec2 outside = max(abs(x) - LIGHT_SIZE, 0.0);
+    //they fade out behind the walls
+    vec2 outside = max(abs(x) - WAVE_SIZE, 0.0);
     return h*exp(-4.0*dot(outside, outside));
 }
 
 vec3 WaveNormal(sampler2D ch, vec2 x)
 {
-    vec2 dx = vec2(2.0*LIGHT_SIZE/float(WAVE_RES), 0);
+    vec2 dx = vec2(2.0*WAVE_SIZE/float(WAVE_RES), 0);
     float hx = WaveHeight(ch, x + dx.xy) - WaveHeight(ch, x - dx.xy);
     float hy = WaveHeight(ch, x + dx.yx) - WaveHeight(ch, x - dx.yx);
     return normalize(vec3(-hx, 2.0*dx.x, -hy));

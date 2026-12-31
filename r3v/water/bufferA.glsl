@@ -115,18 +115,18 @@ vec2 Waves(ivec2 p)
     float avg = 0.25*(getWave(p + ivec2(0,1)) + getWave(p - ivec2(0,1)) + getWave(p + ivec2(1,0)) + getWave(p - ivec2(1,0)));
 
     // the average of the amplitude around minus the amplitude here is the force acting on this pixel amplitude
-    float dt = SPEED/60.0, size = 2.0*LIGHT_SIZE/float(WAVE_RES);
+    float dt = SPEED/60.0, size = 2.0*WAVE_SIZE/float(WAVE_RES);
     float force = 4.0*sqr(wave_speed/size)*(avg - field.x);
     field.y += dt*(force - 0.25*field.y - 0.5*field.x); //with damping, and a weak spring
     field.x += dt*field.y;
 
     //drops
-    vec2 x = (vec2(p) + 0.5)*size - LIGHT_SIZE;
-    int beat = int(time.x*2.2);
-    if(beat != int((time.x - dt)*2.2) || iFrame < 4)
+    vec2 x = (vec2(p) + 0.5)*size - WAVE_SIZE;
+    int beat = int(time.x*3.9);
+    if(beat != int((time.x - dt)*3.9) || iFrame < 4)
     {
         rng_initialize(vec2(77, 7), iFrame < 4 ? iFrame : beat + 10);
-        vec2 pos = (2.0*rand2() - 1.0)*LIGHT_SIZE;
+        vec2 pos = (2.0*rand2() - 1.0)*WAVE_SIZE;
         field.y -= 0.35*DROPS*Drop(x - pos, mix(0.076, 0.13, rand2().x));
     }
 
@@ -137,7 +137,7 @@ vec2 Waves(ivec2 p)
         getRay(ch0, vec2(0.0), ro, rd);
         float t = (WATER_LEVEL - ro.y)/rd.y;
         vec2 pos = ro.xz + t*rd.xz;
-        if(t < 0.0 || any(greaterThan(abs(pos), vec2(LIGHT_SIZE)))) pos = ro.xz - ro.y/rd.y*rd.xz;
+        if(t < 0.0 || any(greaterThan(abs(pos), vec2(WAVE_SIZE)))) pos = ro.xz - ro.y/rd.y*rd.xz;
         field.y -= 0.02*Drop(x - pos, 0.08);
     }
     return field;
