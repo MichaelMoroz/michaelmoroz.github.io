@@ -3,7 +3,7 @@
 const PASSES = {
   bufferA: ['bufferA', null, null, 'keyboard'],
   bufferB: ['bufferA'],
-  bufferC: ['bufferA', 'bufferB'],
+  bufferC: ['bufferA', 'bufferB', 'bufferC', 'bufferD'],
   bufferD: ['bufferA', 'bufferB', 'bufferC', 'bufferD'],
   image: ['bufferA', 'bufferB', 'bufferC', 'bufferD']
 };

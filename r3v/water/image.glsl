@@ -1,13 +1,4 @@
-//the picture: no random numbers. iChannel0 = Buffer A, 1 = Buffer B (linear), 2 = Buffer C, 3 = Buffer D (linear)
-//
-//R3V, for ray-ray ray-voxel
-//
-//The idea is to also store the "high intensity rays" in a secondary grid, where they can be sampled analytically
-//(connectPrisms, connectBeam). You split the light into prisms. These are approximations, but they are not Monte
-//Carlo. They need to be non-random, such that the contribution from those isn't jittering between frames, because we
-//are not using Monte Carlo for the main camera. We can use Monte Carlo for the grid (connectGrid), but not for this.
-//Of course, that means that we are limited to the resolution of this discretization into parts: where the light goes
-//through the waves, it is interpolated between the traced rays. But that's a good trade-off.
+//light along the camera ray, and along the refracted and reflected one
 
 vec3 ACESFilm(vec3 x)
 {
@@ -32,131 +23,360 @@ float IGN(vec2 p)
     return fract(52.9829189f * fract(0.06711056f*p.x + 0.00583715f*p.y));  
 }
 
-// ---------------------------------------------------------------- the floor
-
-// Area between the line from p to q and the x axis, within the square 0 to 1
-float areaBelow(vec2 p, vec2 q)
+//part of a camera ray, from mint to maxt. The light is blurred by w + pix*t
+struct Ray
 {
-    float d = q.x - p.x;
-    if(abs(d) < 1e-7) return 0.0;
-    vec2 x = clamp(vec2(p.x, q.x), 0.0, 1.0), y = p.y + (x - p.x)*(q.y - p.y)/d, h = clamp(y, 0.0, 1.0), f = .5*h*h + max(y - 1.0, 0.0);
-    d = y.y - y.x;
-    return (x.y - x.x)*(abs(d) < 1e-3 ? .5*(h.x + h.y) : (f.y - f.x)/d);
+    vec3 ro;
+    vec3 rd;
+    float mint;
+    float maxt;
+    float w;
+    float pix;
+    bool inWater;
+};
+
+// ############ analytic ############
+
+//average of the sign of x between a and b, with a blur of the size w
+vec2 BlurredSign(vec2 a, vec2 b, float w)
+{
+    vec2 da = sqrt(a*a + w*w), db = sqrt(b*b + w*w);
+    return (a + b)/(da + db)*(1.0 + 0.5*w*w/(da*db));
 }
 
-// Light on the floor at x, w = size of the pixel there. Each triangle of light counts as much as the part of the pixel that it covers, which is exact
-vec3 connectFloor(vec2 x, vec2 w)
+//Seen from the camera ray, a light ray is a point: X = how far it passes the camera ray, t = where
+//The amount of light at each X is a trapezoid, and this is its height at X = 0, blurred by w
+float Trapezoid(vec4 X, float w)
 {
-    vec2 p = toCells(vec3(x.x, 0, x.y)).xy;
-    ivec2 v = ivec2(floor((p + float(EDGE))/float(WIDE))), at = WIDE*v - EDGE;
-    if(any(lessThan(v, ivec2(0))) || any(greaterThanEqual(v, VOXELS.xy))) return vec3(0.0);
-    vec2 lo = max(p - .5*w/CELL, vec2(at)), size = min(p + .5*w/CELL, vec2(at + WIDE)) - lo;
-    size = max(size, 1e-4);
-    p = (p - lo)/size;
-    Window win = getWindow(getVoxel(iChannel2, ivec3(v, VOXELS.z), 0));
-    vec3 sum = vec3(0.0);
-    int layer = 0;
-    ivec2 square;
-    loop(i, KEEP(30000))
+    //sorted corners, x and z are opposite, y and w too
+    vec2 a = min(X.xy, X.zw), b = max(X.xy, X.zw);
+    vec2 m = vec2(max(a.x, a.y), min(b.x, b.y));
+    X = vec4(min(a.x, a.y), min(m.x, m.y), max(m.x, m.y), max(b.x, b.y));
+    vec2 side = BlurredSign(X.xz, X.yw, w);
+    return (side.y - side.x)/(X.z + X.w - X.x - X.y + 1e-7);
+}
+
+//The light rays that hit the camera ray are on the line X = 0. This is how much of it is between mint and maxt
+float LinePart(vec4 X, vec4 t, float mint, float maxt)
+{
+    //where the edges cross it
+    vec4 k = X/(X - X.yzwx + 1e-12), tk = mix(t, t.yzwx, k);
+    bvec4 hit = equal(k, clamp(k, 0.0, 1.0));
+    float t0 = minv(mix(vec4(1e6), tk, hit)), t1 = maxv(mix(vec4(-1e6), tk, hit));
+    
+    //only the blur hits it
+    if(t0 >= t1) return avg(t) > mint && avg(t) < maxt ? 1.0 : 0.0;
+    return max(min(t1, maxt) - max(t0, mint), 0.0)/(t1 - t0);
+}
+
+//integral of a light volume along the camera ray, if all of its light is 1
+//tail = how many times its size the blur is still visible, td = distance to it, area = at its corners
+float AnalyticVolume(LightVolume v, Ray ray, float tail, out float td, out vec4 area)
+{
+    //position and velocity of the light rays relative to the camera ray
+    float depth = WATER_LEVEL - ray.ro.y;
+    mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
+    vec4 x = rays[0] + depth*rays[2] - ray.ro.x, dx = -ray.rd.y*rays[2] - ray.rd.x;
+    vec4 y = rays[1] + depth*rays[3] - ray.ro.z, dy = -ray.rd.y*rays[3] - ray.rd.z;
+    vec2 avgv = vec2(avg(dx), avg(dy));
+    float v2 = dot(avgv, avgv) + 1e-8;
+    
+    //closest point, if the light volume is parallel to the camera ray it is in the middle
+    float mid = 0.5*(ray.mint + ray.maxt), len = ray.maxt - ray.mint;
+    td = mid - dot(vec2(avg(x), avg(y)) + mid*avgv, avgv)/(v2 + sqr(0.04/len));
+    td = clamp(td, ray.mint, ray.maxt);
+    x += td*dx;
+    y += td*dy;
+    
+    //too far away
+    vec4 X = (x*avgv.y - y*avgv.x)/sqrt(v2);
+    float w = ray.w + ray.pix*td;
+    if(minv(X) > tail*w || maxv(X) < -tail*w) return 0.0;
+    
+    area = Area(x, y);
+    vec4 t = td - (x*avgv.x + y*avgv.y)/v2;
+    return Trapezoid(X, w)*LinePart(X, t, ray.mint, ray.maxt)/sqrt(v2);
+}
+
+//light of a light volume, only the part that is too sharp for the voxel
+vec3 AnalyticLight(ivec2 id, Ray ray)
+{
+    LightVolume v = getVolume(ch1, id);
+    float td;
+    vec4 area;
+    float light = AnalyticVolume(v, ray, 3.0, td, area);
+    if(light == 0.0) return vec3(0.0);
+    float depth = WATER_LEVEL - ray.ro.y - td*ray.rd.y;
+    return sqr(VOLUME_SIZE)*light*Sharpness(v, area)*LightInWater(0.5*(v.a.x + v.c.x), depth);
+}
+
+//how much of a blurred point at 0 is in a triangle, also a sum over the edges. x = that, y = area*2
+vec2 PointInTriangle(vec3 x, vec3 y, float w)
+{
+    vec3 dx = x.yzx - x, dy = y.yzx - y;
+    vec3 len = sqrt(dx*dx + dy*dy) + 1e-9;
+    
+    //distance to the edge, and both ends along it
+    vec3 h = (x*dy - y*dx)/len;
+    vec3 a = (x*dx + y*dy)/len, b = a + len;
+    vec3 q2 = h*h + w*w, q = sqrt(q2), k = 0.5*w*w/q2;
+    vec3 angle = (1.0 + k)*(atan(b/q) - atan(a/q))/q + k*(b/(b*b + q2) - a/(a*a + q2));
+    return abs(vec2(dot(h, angle)/(2.0*PI), dx.x*dy.y - dy.x*dx.y));
+}
+
+//light volume at a point on the floor, dir = direction of the camera ray, w = size of the pixel along dir and beside it
+float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w)
+{
+    mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
+    vec4 x = rays[0] + (WATER_LEVEL - p.y)*rays[2] - p.x;
+    vec4 y = rays[1] + (WATER_LEVEL - p.y)*rays[3] - p.z;
+    
+    //rotated and squeezed along dir, so that the pixel is round
+    float k = w.y/w.x;
+    vec4 X = k*(x*dir.x + y*dir.y), Y = y*dir.x - x*dir.y;
+    float r = 4.0*w.y;
+    if(minv(X) > r || maxv(X) < -r || minv(Y) > r || maxv(Y) < -r) return 0.0;
+    vec2 light = PointInTriangle(X.xyz, Y.xyz, w.y) + PointInTriangle(X.xzw, Y.xzw, w.y);
+    return 2.0*k*light.x/(light.y + 1e-12);
+}
+
+//all light volumes that hit the floor there, each one split into PARTS x PARTS
+vec3 AnalyticFloor(vec3 p, vec2 dir, vec2 w)
+{
+    vec3 col = vec3(0.0), v = floor(toBeams(p) + 0.5);
+    if(max(abs(p.x), abs(p.z)) > LIGHT_SIZE + REACH) return col;
+    vec4 list;
+    ivec2 id;
+    loop(i, 8*FLOOR_LIST_SIZE)
     {
-        if(!nextSquare(win, square))
-        {
-            if(!win.more) break;
-            win = getWindow(getVoxel(iChannel2, ivec3(v, VOXELS.z), ++layer));
-            continue;
-        }
-        if(square.x >= CELLS || square.y >= CELLS) continue;
-        vec2 A = getArea(iChannel1, square, 1.0).xy, B = getArea(iChannel1, square + ivec2(1, 0), 1.0).xy, C = getArea(iChannel1, square + ivec2(0, 1), 1.0).xy, D = getArea(iChannel1, square + 1, 1.0).xy;
-        if(any(greaterThan(min(min(A, B), min(C, D)), lo + size + .15)) || any(lessThan(max(max(A, B), max(C, D)), lo - .15))) continue;
+        if((i & 7) == 0) list = getList(ch2, vec3(v.xy, beams3d.z), i >> 3);
+        if(!unpackList(list, i & 7, id)) break;
         
-        // 4 small squares
-        loop(j, 4)
+        //the parts can be a bit further outside
+        vec4 bounds = Bounds(getVolume(ch1, id), WATER_LEVEL);
+        float r = 0.1*VOLUME_SIZE + 2.0*w.x;
+        if(any(lessThan(p.xz + r, bounds.xy)) || any(greaterThan(p.xz - r, bounds.zw))) continue;
+        float light = 0.0;
+        loop(j, PARTS*PARTS) light += AnalyticPoint(getPart(ch1, id, j), p, dir, w);
+        col += light*LightInWater(VOLUME_SIZE*(float(id.x) + 0.5) - LIGHT_SIZE, WATER_LEVEL);
+    }
+    return sqr(VOLUME_SIZE/float(PARTS))*col;
+}
+
+//light in the fog. In each voxel along the ray it is the smooth light, and then all light volumes in the list of this voxel
+//A voxel is too small for its fog to absorb much, so the density and the absorption are the same in all of it
+vec3 IntegrateRay(Ray ray)
+{
+    vec3 box = 0.5*grid3d.xzy*VOXEL_SIZE;
+    vec2 td = iBox(ray.ro - vec3(0, box.y, 0), ray.rd, box);
+    float mint = max(td.x, ray.mint), maxt = min(td.y, ray.maxt);
+    if(mint >= maxt) return vec3(0.0);
+    
+    vec3 ro = toBeams(ray.ro) + 0.5, rd = toBeams(ray.ro + ray.rd) + 0.5 - ro + 1e-6;
+    VoxelRayProps props = CreateVoxelRayProps(rd);
+    Ray part = ray; //the part of the ray in this voxel
+    part.maxt = mint;
+    
+    vec3 col = vec3(0.0), voxel;
+    vec4 list;
+    ivec2 id;
+    float fog;
+    int n = 8*LIST_SIZE; //where in the list
+    loop(i, 1024)
+    {
+        //ray-ray
+        if(n < 8*LIST_SIZE)
         {
-            ivec2 s = 2*square + ivec2(j & 1, j >> 1);
-            vec3 a = getFine(iChannel1, s), b = getFine(iChannel1, s + ivec2(1, 0)), c = getFine(iChannel1, s + ivec2(0, 1)), d = getFine(iChannel1, s + 1);
-            float turned = min(min(a.z*b.z, a.z*c.z), min(a.z*d.z, 1.0)) < 0.0 ? 0.0 : min(min(abs(a.z), abs(b.z)), min(abs(c.z), abs(d.z)));
-            a.xy = (a.xy - lo)/size; b.xy = (b.xy - lo)/size; c.xy = (c.xy - lo)/size; d.xy = (d.xy - lo)/size;
-            vec4 box = vec4(min(min(a.xy, b.xy), min(c.xy, d.xy)), max(max(a.xy, b.xy), max(c.xy, d.xy)));
-            if(any(greaterThan(box.xy, vec2(1.0))) || any(lessThan(box.zw, vec2(0.0)))) continue;
-            float bc = areaBelow(b.xy, c.xy);
-            loop(k, 2)
+            if((n & 7) == 0) list = getList(ch2, voxel, n >> 3);
+            if(unpackList(list, n & 7, id))
             {
-                float part = abs(bc + areaBelow(c.xy, a.xy) + areaBelow(a.xy, b.xy)), area = .5*abs(cross2d(b.xy - a.xy, c.xy - a.xy));
-                if(area > 1e-5 && part > 0.0)
-                {
-                    // it changes from corner to corner. Where the mesh turns over that goes to infinity, and there the light of the triangle is kept instead
-                    vec3 y = clamp(vec3(cross2d(b.xy - p, c.xy - p), cross2d(c.xy - p, a.xy - p), cross2d(a.xy - p, b.xy - p))/cross2d(b.xy - a.xy, c.xy - a.xy), 0.0, 1.0),
-                         z = abs(vec3(a.z, b.z, c.z)), r = 1.0/(z + .1);
-                    y /= y.x + y.y + y.z;
-                    float kept = .125*min(part/area, 1.0)*dot(y, r)*3.0/(r.x + r.y + r.z), even = part*size.x*size.y/max(dot(y, z), 1e-3);
-                    sum += mix(kept, even, smoothstep(.2, .5, turned))*lightColor(.5*(float(s.x) + y.y + float(k)*y.x));
-                }
-                else if(area <= 1e-5 && all(greaterThan(a.xy, vec2(0))) && all(lessThan(a.xy, vec2(1)))) sum += .125*lightColor(.5*float(s.x));
-                a = d;
+                col += fog*AnalyticLight(id, part);
+                n++;
+                continue;
             }
         }
+        
+        //next voxel. Around the beam list grid they are bigger
+        part.mint = part.maxt;
+        if(part.mint >= maxt) break;
+        vec3 p = ro + (part.mint + 1e-4)*rd;
+        bool inBeams = ray.inWater && min(p.x, p.y) > 0.0 && max(p.x, p.y) < beams3d.x;
+        vec3 size = inBeams ? vec3(1.0) : vec3(4.0, 4.0, 1.0);
+        vec3 next = ((floor(p/size) + props.rayMask)*size - p)*props.rayInv;
+        part.maxt = min(part.mint + 1e-4 + min(min(next.x, next.y), next.z), maxt);
+        voxel = clamp(floor(p), vec3(0.0), beams3d - 1.0);
+        
+        //ray-voxel
+        float t = 0.5*(part.mint + part.maxt);
+        p = ray.ro + t*ray.rd;
+        vec4 light = inBeams ? VoxelLight(ch2, toBeams(p)) : vec4(GridLight(ch3, p, ray.inWater), 0);
+        if(!ray.inWater) light.xyz += LightAbove(p, BEAM_VOXEL.x);
+        fog = FogDensity(p, ray.inWater)*Absorption(t - ray.mint, ray.inWater);
+        col += fog*light.xyz*(part.maxt - part.mint);
+        n = light.w > 0.0 ? 0 : 8*LIST_SIZE;
     }
-    return sum/(size.x*size.y);
+    return col;
 }
 
-// Straight from the light through the fog. Buffer D has every second pixel aside and up: a line between them is enough where it is straight
-vec3 fogLight(vec2 p, Part part[3], float pixel)
+LightVolume getLaser(int i)
 {
-    ivec2 n = ivec2(iResolution.xy)/2, first = ivec2(iResolution.xy) - n;
-    p = .5*p - .5;
-    vec2 f = fract(p);
-    vec4 row[4];
+    LightVolume v;
+    v.a = LOAD(ch1, vec2(i, LASER_ROW));
+    v.b = LOAD(ch1, vec2(i, LASER_ROW + 1));
+    v.c = LOAD(ch1, vec2(i, LASER_ROW + 2));
+    v.d = LOAD(ch1, vec2(i, LASER_ROW + 3));
+    return v;
+}
+
+//light volume of the laser along the camera ray
+vec3 LaserVolume(int i, Beam b, Ray ray)
+{
+    float td;
+    vec4 area;
+    ray.w += 0.5*BEAM_RADIUS;
+    float light = AnalyticVolume(getLaser(i), ray, 16.0, td, area);
+    vec3 p = ray.ro + td*ray.rd;
+    float s = dot(p - b.ro, b.rd);
+    if(light == 0.0 || s < -0.02) return vec3(0.0); //not visible, or behind the laser
+    return b.light*light*Absorption(max(s, 0.0) + td - ray.mint, ray.inWater)*FogDensity(p, ray.inWater)/abs(b.rd.y);
+}
+
+//distance between two lines, where that is on the first one, sine of the angle between them
+vec3 getClosestPointPair(vec3 r0, vec3 rd1, vec3 r1, vec3 rd2)
+{
+    vec3 delta3 = r0 - r1, n = cross(rd1, rd2);
+    float d1d2 = dot(rd1, rd2);
+    float d1de = dot(rd1, delta3);
+    float d2de = dot(rd2, delta3);
+    float k = max(length(n), 1e-4);
+    return vec3(abs(dot(delta3, n))/k, (d1d2*d2de - d1de)/(k*k), k);
+}
+
+//angle of the beam as seen from a point next to it, s = closest point on the beam
+float BeamAngle(Beam b, float s, float h)
+{
+    return max(atan(getLength(b) - s, h) + atan(s, h), 0.0);
+}
+
+//1/h - K(h) around the beam
+float AnalyticGlow(Beam b, Ray ray, vec3 c)
+{
+    float d2 = c.x*c.x + sqr(BEAM_RADIUS);
+    if(d2 > sqr(GLOW_RAD)) return 0.0;
+    
+    //part of the ray that is closer than GLOW_RAD
+    float x = sqrt(sqr(GLOW_RAD) - d2);
+    float x0 = clamp((ray.mint - c.y)*c.z, -x, x);
+    float x1 = clamp((ray.maxt - c.y)*c.z, -x, x);
+    
+    //the rest changes slowly, so it is taken at the closest point of the ray
+    //for a parallel ray that is in the middle, like in AnalyticVolume
+    float mid = 0.5*(ray.mint + ray.maxt), len = ray.maxt - ray.mint;
+    float t = mix(mid, c.y, sqr(c.z)/(sqr(c.z) + sqr(GLOW_RAD/len)));
+    t = clamp(t, ray.mint, ray.maxt);
+    vec3 p = ray.ro + t*ray.rd - b.ro;
+    float s = dot(p, b.rd), h = distance(p, s*b.rd) + BEAM_RADIUS;
+    float light = FOG*PHASE*BeamAngle(b, s, h)*Absorption(max(s, 0.0) + h + t - ray.mint, true);
+    return light*(IntegralGlow(x1, d2) - IntegralGlow(x0, d2))/c.z;
+}
+
+//glow around the spot of the beam on the floor
+float AnalyticSpot(Beam b, Ray ray)
+{
+    float len = getLength(b);
+    vec3 p = ray.ro - b.ro - len*b.rd;
+    float t = clamp(-dot(p, ray.rd), ray.mint, ray.maxt);
+    float light = SpotLight(p, ray.rd, ray.mint, ray.maxt, false);
+    return FLOOR/PI*light*Absorption(len + length(p + t*ray.rd) + t - ray.mint, true);
+}
+
+//laser in the fog, and the glow around it and its spot
+vec3 AnalyticLaser(Ray ray)
+{
     vec3 col = vec3(0.0);
-    loop(j, 4)
+    loop(i, LASERS + min(iFrame, 0)) //no unrolling
     {
-        ivec2 k = ivec2(floor(p)) + ivec2(-1, j - 1);
-        loop(i, 4)
-        {
-            vec3 s = LOAD(iChannel3, first + clamp(k + ivec2(i, 0), ivec2(0), n - 1)).xyz;
-            row[j][i] = dot(s, vec3(.3333));
-            if(i == 1 || i == 2) col += (j == 1 ? 1.0 - f.y : j == 2 ? f.y : 0.0)*(i == 1 ? 1.0 - f.x : f.x)*s;
-        }
+        Beam b = getBeam(ch1, i);
+        if(b.inWater != ray.inWater || b.light == vec3(0.0)) continue;
+        vec3 c = getClosestPointPair(ray.ro, ray.rd, b.ro, b.rd);
+        if(c.x < 0.2) col += LaserVolume(i, b, ray);
+        if(ray.inWater) col += FOG*b.light*AnalyticGlow(b, ray, c);
+        if(ray.inWater && b.rd.y < 0.0) col += FOG*b.light*AnalyticSpot(b, ray);
     }
-    vec4 a = row[1], b = row[2], u = abs(row[0] - 2.0*a + b), v = abs(a - 2.0*b + row[3]);
-    float bent = max(max(abs(a.x - 2.0*a.y + a.z), abs(a.y - 2.0*a.z + a.w)), max(abs(b.x - 2.0*b.y + b.z), abs(b.y - 2.0*b.z + b.w))) + max(max(u.y, u.z), max(v.y, v.z));
-    if(bent > BENT*(dot(col, vec3(.3333)) + .02)) col = connectPrisms(iChannel1, iChannel2, part, pixel, KEEP(30000));
-    return LIGHT*col;
+    return col;
+}
+
+// ############ both ############
+
+//light on the floor, w = size of the pixel
+vec3 FloorLight(vec3 p, vec3 rd, float pix)
+{
+    vec2 dir = normalize(rd.xz + 1e-6);
+    vec2 w = vec2(min(pix/max(-rd.y, 0.05), 0.25*VOLUME_SIZE), pix);
+    vec3 col = GridFloor(ch3, p) + AnalyticFloor(p, dir, w);
+    
+    w = sqrt(w*w + sqr(0.5*BEAM_RADIUS));
+    loop(i, LASERS + min(iFrame, 0))
+    {
+        Beam b = getBeam(ch1, i);
+        if(!b.inWater || b.rd.y >= 0.0) continue;
+        
+        //the spot of the beam, and the light that the fog scatters from the beam to the floor
+        float len = getLength(b), r = distance(p, b.ro + len*b.rd);
+        float light = FOG*PHASE*SpotLight(b.ro - p, b.rd, 0.0, len, false)*Absorption(r, true);
+        if(r < 0.1) light += AnalyticPoint(getLaser(i), p, dir, w);
+        col += b.light*light*Absorption(len, true);
+    }
+    return col;
+}
+
+vec3 TraceRay(Ray ray)
+{
+    vec3 col = PHASE*(IntegrateRay(ray) + AnalyticLaser(ray));
+    
+    if(ray.inWater && ray.rd.y < 0.0)
+    {
+        vec3 p = ray.ro + ray.maxt*ray.rd;
+        vec3 light = FloorLight(p, ray.rd, ray.pix*ray.maxt);
+        col += FLOOR/PI*light*Absorption(ray.maxt - ray.mint, true);
+    }
+    return col;
 }
 
 void mainImage( out vec4 fragColor, in vec2 fragCoord )
 {
-    InitGrid(iResolution.xy);
+    InitGrid(R);
     vec3 ro, rd;
-    getRay(iChannel0, (fragCoord - 0.5*iResolution.xy)/iResolution.y, ro, rd);
-    float pixel = FOV/iResolution.y;
+    getRay(ch0, (fragCoord - 0.5*R)/iResolution.y, ro, rd);
+    float pix = 0.7*FOV/iResolution.y;
+    bool inWater = ro.y < WATER_LEVEL;
     
-    // up to the surface, through it, and back from it
-    Part part[3];
-    viewPath(iChannel1, ro, rd, part);
+    //up to the surface, or to the floor
+    float td = (WATER_LEVEL - ro.y)/rd.y;
+    bool hit = td > 0.0 && td < MAX_DIST;
+    float maxt = MAX_DIST;
+    if(rd.y < 0.0) maxt = min(-ro.y/rd.y, MAX_DIST);
+    if(hit) maxt = td;
+    vec3 col = TraceRay(Ray(ro, rd, 0.0, maxt, 1e-5, pix, inWater));
     
-    vec3 col = FOG*ALBEDO/(4.0*PI)*fogLight(fragCoord, part, pixel);
-    loop(i, KEEP(3))
+    if(hit)
     {
-        Part p = part[i];
-        if(p.w < 1e-3) continue;
-        col += p.w*ALBEDO/(4.0*PI)*connectGrid(iChannel3, p) + connectGlow(iChannel2, p);
-        vec2 x = vec2(0.0), w = x;
-        vec3 light = vec3(0.0);
-        bool atFloor = p.wet && p.rd.y < 0.0;
-        if(atFloor)
+        //the surface itself is flat, only its normals come from the waves
+        vec3 p = ro + td*rd;
+        p.y = WATER_LEVEL; //without rounding error
+        vec3 wave = ro + iWater(ch0, ro, rd, td)*rd;
+        vec3 refl, refr;
+        float kS = HitWater(ch0, wave.xz, rd, WATER_IOR, refl, refr);
+        float absorption = Absorption(td, inWater);
+        loop(i, 2)
         {
-            x = p.ro.xz + p.T.y*p.rd.xz;
-            w = pixel*p.T.y*(1.0 + abs(p.rd.xz)*(1.0/max(-p.rd.y, .02) - 1.0));
-            light = lightAt(0.0)*connectFloor(x, w) + FloorLight(iChannel3, x) + glowOnFloor(iChannel2, vec3(x, 0).xzy);
+            vec3 rd2 = i == 0 ? refr : refl;
+            float k = i == 0 ? 1.0 - kS : kS;
+            if(k < 0.002) continue;
+            bool down = rd2.y < 0.0;
+            float maxt = down ? td - WATER_LEVEL/rd2.y : MAX_DIST;
+            col += absorption*k*TraceRay(Ray(p - td*rd2, rd2, td, maxt, 1e-5, pix, down));
         }
-        loop(k, KEEP(3))
-        {
-            Beam b = getBeam(iChannel2, k);
-            col += connectBeam(iChannel2, b, k == 2, k == 0, p, pixel, KEEP(SPECTRUM));
-            if(atFloor) light += beamOnFloor(iChannel2, b, k == 2, x, w, KEEP(SPECTRUM));
-        }
-        if(atFloor) col += FLOOR/PI*p.w*through(p, p.T.y)*light;
     }
-    
-    fragColor = vec4(HDRmapping(col, EXPOSURE) + (IGN(fragCoord) - 0.5)/255.0, 1.0); // half a step of 8 bits, against bands
+    fragColor = vec4(HDRmapping(col, EXPOSURE) + (IGN(fragCoord) - 0.5)/255.0, 1.0); //half a step of 8 bits against banding
 }

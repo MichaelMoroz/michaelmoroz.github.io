@@ -1,11 +1,11 @@
-//controller, laser and waves. iChannel0 = Buffer A, 3 = Keyboard
+//controller and waves. The first row has the controller, and the waves are over it
 
 //Keyboard constants
 const int keyLe = 37, keyUp = 38, keyRi = 39, keyDn = 40, keyA = 65, keyB = 66, keyC = 67, keyD = 68, keyE = 69, keyF = 70, keyG = 71, keyH = 72, keyI = 73, keyJ = 74, keyK = 75, keyL = 76, keyM = 77, keyN = 78, keyO = 79, keyP = 80, keyQ = 81, keyR = 82, keyS = 83, keyT = 84, keyU = 85, keyV = 86, keyW = 87, keyX = 88, keyY = 89, keyZ = 90;
 
 bool pressed(int k) 
 {
-    return texelFetch(iChannel3, ivec2(k, 0), 0).x > 0.5;
+    return texelFetch(ch3, ivec2(k, 0), 0).x > 0.5;
 }
 
 const float force =25.0;
@@ -24,14 +24,14 @@ void controller( out vec4 o, in vec2 p )
     bool start = iFrame < 10;
     if(start)
     {
-        cp = vec3(-1.415, .593, 2.523);
-        vec3 z = normalize(vec3(.508, .074, -.858));
-        ca = aa2q(vec3(0,1,0), -.5*atan(z.x, z.z));
-        ca = qq2q(ca, aa2q(getCam(ca)*vec3(1,0,0), .5*asin(z.y)));
+        cp = vec3(-1.415, 0.593, 2.523);
+        vec3 z = normalize(vec3(0.508, 0.074, -0.858));
+        ca = aa2q(vec3(0,1,0), -0.5*atan(z.x, z.z));
+        ca = qq2q(ca, aa2q(getCam(ca)*vec3(1,0,0), 0.5*asin(z.y)));
         
         //laser
-        vec3 rd = normalize(vec3(.555, -.8, .23));
-        if(p.x == RayO) o = vec4(vec3(-.672, TOP, -.151) - 2.2*rd, 0);
+        vec3 rd = normalize(vec3(0.555, -0.8, 0.23));
+        if(p.x == RayO) o = vec4(vec3(-0.672, WATER_LEVEL, -0.151) - 2.2*rd, 0);
         if(p.x == RayD) o = vec4(rd, 0);
     }
     
@@ -65,11 +65,11 @@ void controller( out vec4 o, in vec2 p )
     if(pressed(keyQ)) ca = qq2q(ca, aa2q(cam*vec3(0,0,1), -roll_speed*dt)); 
     if(pressed(keyE)) ca = qq2q(ca, aa2q(cam*vec3(0,0,1), roll_speed*dt)); 
     
-    //N: the laser is at the camera
+    //laser from the camera
     if(pressed(keyN))
     {
         vec3 ro = cp + 0.05*cam*vec3(1,1,0);
-        if(p.x == RayO) o = vec4(ro.x, max(ro.y, .02), ro.z, 0);
+        if(p.x == RayO) o = vec4(ro.x, max(ro.y, 0.02), ro.z, 0);
         if(p.x == RayD) o = vec4(cam*vec3(0,0,1), 0);
     }
     
@@ -77,68 +77,75 @@ void controller( out vec4 o, in vec2 p )
     if(p.x == CamA) o = ca;
     if(p.x == CamV) o = vec4(cv, 0.0);
     if(p.x == PrevMouse) o = vec4(iMouse.xy, 0.0, 0.0);
-    //P stops the waves
-    vec4 t = get(Time);
-    bool key = pressed(keyP);
-    if(p.x == Time) o = iFrame == 0 ? vec4(0) : vec4(t.x + (t.y > .5 ? 0.0 : SPEED/60.0), key && t.z < .5 ? 1.0 - t.y : t.y, key, 0);
+    
+    //P stops the waves. x = time, y = is it stopped, z = was the key pressed
+    if(p.x == Time)
+    {
+        bool key = pressed(keyP);
+        if(key && o.z < 0.5) o.y = 1.0 - o.y;
+        if(o.y < 0.5) o.x += SPEED/60.0;
+        o.z = float(key);
+        if(iFrame == 0) o = vec4(0.0);
+    }
 }
 
-//waves. x = height, y = its speed, both in metres and seconds
+//unstable if the waves move more than 0.7 pixels per frame
+const float wave_speed = 0.27;
 
-float height(ivec2 p)
+//waves, x = height, y = velocity
+float getWave(ivec2 p)
 {
-    p = clamp(p, ivec2(0), ivec2(WAVES - 1)); // the wall reflects them
-    return LOAD(iChannel0, p + ivec2(0, 1)).x;
+    return LOAD(ch0, clamp(p, ivec2(0), ivec2(WAVE_RES - 1)) + ivec2(0, 1)).x;
 }
 
-const float WAVE_SPEED = .28;
-
-// x = to its middle, s = size
-void drop(inout vec2 field, vec2 x, float s, float speed)
+//x = distance from the center, s = size. The average is 0, so there is no water added
+float Drop(vec2 x, float s)
 {
     float q = dot(x, x)/(s*s);
-    field.y -= speed*(1.0 - .5*q)*exp(-.5*q);     // nothing comes in: the mean is 0
+    return (1.0 - 0.5*q)*exp(-0.5*q);
 }
 
-vec2 waves(ivec2 p)
+vec2 Waves(ivec2 p)
 {
-    vec2 field = LOAD(iChannel0, p + ivec2(0, 1)).xy;
-    float dt = SPEED/60.0, size = 2.0*SIDE/float(WAVES);
-    if(get(Time).y > .5) return field;
-    
+    vec2 field = LOAD(ch0, p + ivec2(0, 1)).xy;
+    vec4 time = get(Time);
+    if(time.y > 0.5) return field;
+
     //average of the neighbor pixels
-    float avg = 0.25*(height(p + ivec2(0,1)) + height(p - ivec2(0,1)) + height(p + ivec2(1,0)) + height(p - ivec2(1,0)));
-    
+    float avg = 0.25*(getWave(p + ivec2(0,1)) + getWave(p - ivec2(0,1)) + getWave(p + ivec2(1,0)) + getWave(p - ivec2(1,0)));
+
     // the average of the amplitude around minus the amplitude here is the force acting on this pixel amplitude
-    field.y += dt*(4.0*sqr(WAVE_SPEED/size)*(avg - field.x) - .25*field.y - .5*field.x); // and a weak spring keeps the mean at 0
+    float dt = SPEED/60.0, size = 2.0*LIGHT_SIZE/float(WAVE_RES);
+    float force = 4.0*sqr(wave_speed/size)*(avg - field.x);
+    field.y += dt*(force - 0.25*field.y - 0.5*field.x); //with damping, and a weak spring
     field.x += dt*field.y;
-    
+
     //drops
-    vec2 x = (vec2(p) + .5)*size - SIDE;
-    int beat = int(get(Time).x*2.2);
-    if(beat != int((get(Time).x - dt)*2.2) || iFrame < 4)
+    vec2 x = (vec2(p) + 0.5)*size - LIGHT_SIZE;
+    int beat = int(time.x*2.2);
+    if(beat != int((time.x - dt)*2.2) || iFrame < 4)
     {
         rng_initialize(vec2(77, 7), iFrame < 4 ? iFrame : beat + 10);
-        vec4 r = vec4(rand2(), rand2());
-        drop(field, x - (2.0*r.xy - 1.0)*SIDE, mix(.076, .13, r.z), .35*DROPS);
+        vec2 pos = (2.0*rand2() - 1.0)*LIGHT_SIZE;
+        field.y -= 0.35*DROPS*Drop(x - pos, mix(0.076, 0.13, rand2().x));
     }
-    
-    //B: a drop where the camera looks
+
+    //drop where the camera looks, at the surface or at the floor
     if(pressed(keyB))
     {
         vec3 ro, rd;
-        getRay(iChannel0, vec2(0.0), ro, rd);
-        float t = (TOP - ro.y)/rd.y;
-        vec3 q = ro + t*rd;
-        if(t < 0.0 || any(greaterThan(abs(q.xz), vec2(SIDE)))) q = ro - ro.y/rd.y*rd;
-        drop(field, x - q.xz, .08, .02);
+        getRay(ch0, vec2(0.0), ro, rd);
+        float t = (WATER_LEVEL - ro.y)/rd.y;
+        vec2 pos = ro.xz + t*rd.xz;
+        if(t < 0.0 || any(greaterThan(abs(pos), vec2(LIGHT_SIZE)))) pos = ro.xz - ro.y/rd.y*rd.xz;
+        field.y -= 0.02*Drop(x - pos, 0.08);
     }
     return field;
 }
 
 void mainImage( out vec4 o, in vec2 p )
 {
-    InitGrid(iResolution.xy);
+    InitGrid(R);
     p = floor(p);
     o = vec4(0.0);
     if(p.y == 0.0)
@@ -147,5 +154,5 @@ void mainImage( out vec4 o, in vec2 p )
         return;
     }
     ivec2 i = ivec2(p) - ivec2(0, 1);
-    if(iFrame > 0 && i.x < WAVES && i.y < WAVES) o.xy = waves(i);
+    if(iFrame > 0 && i.x < WAVE_RES && i.y < WAVE_RES) o.xy = Waves(i);
 }
