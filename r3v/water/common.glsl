@@ -87,12 +87,14 @@
 #define LASER_ROW (PARTS*VOLUMES + 2)
 //columns of Buffer B with how sharp the light volumes are and their bounds on the floor, beside the light from above
 #define SHARP_COLUMN (PARTS*VOLUMES + 2)
+//columns of Buffer B with how large the light gets on the floor, beside that
+#define AREA_COLUMN (SHARP_COLUMN + VOLUMES)
 
 //beam list grid
 #define beams3d vec3(52, 52, 10)
 //pixels with the list of a voxel, there are 8 light volumes in each. MAX_LIST_SIZE only if the buffer is large enough
 //after the last layer is the floor. It is visible directly, so its lists have all of the light volumes
-#define MAX_LIST_SIZE 8
+#define MAX_LIST_SIZE 16
 #define MIN_FLOOR_LIST_SIZE 13
 #define MAX_FLOOR_LIST_SIZE 32
 

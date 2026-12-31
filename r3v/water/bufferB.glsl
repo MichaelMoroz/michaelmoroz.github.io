@@ -1,6 +1,7 @@
 //light rays. xy = where it goes through the surface, zw = how much it moves aside per metre of depth
 //4 of them are a light volume. Above them is a column for each one of the laser: 4 light rays, and the beam in the middle
-//Beside them is how sharp the light volumes are at each layer of the beam list grid, and their bounds on the floor
+//Beside them is how sharp the light volumes are at each layer of the beam list grid, their bounds on the floor, and the area
+//that the light around the 4 rays of each part has on the floor
 
 vec4 LightRay(vec3 p, vec3 rd)
 {
@@ -16,6 +17,20 @@ vec2 RayFromAbove(ivec2 i)
     HitWater(ch0, x, vec3(0, -1, 0), DispersionLaw(getWavelength(x.x)), refl, refr);
     vec2 dir = -refr.xz/refr.y;
     return dir/max(length(dir)*WATER_LEVEL/REACH, 1.0);
+}
+
+//where it hits the floor
+vec2 FloorHit(ivec2 i)
+{
+    return VOLUME_SIZE/float(PARTS)*vec2(i) - LIGHT_SIZE + WATER_LEVEL*RayFromAbove(i);
+}
+
+//area of the light around a ray on the floor, if it is 1 at the surface
+float FloorArea(ivec2 i)
+{
+    const ivec2 k = ivec2(1, 0);
+    vec2 dx = FloorHit(i + k.xy) - FloorHit(i - k.xy), dy = FloorHit(i + k.yx) - FloorHit(i - k.yx);
+    return (dx.x*dy.y - dx.y*dy.x)/sqr(2.0*VOLUME_SIZE/float(PARTS));
 }
 
 //i: 0 = laser, 1 = reflected at the surface, 2... = refracted. side = where in the beam
@@ -98,8 +113,7 @@ vec4 FloorBounds(ivec2 id)
     vec4 bounds = vec4(1e6, 1e6, -1e6, -1e6);
     range(i, 0, PARTS) range(j, 0, PARTS)
     {
-        ivec2 k = PARTS*id + ivec2(i, j);
-        vec2 x = VOLUME_SIZE/float(PARTS)*vec2(k) - LIGHT_SIZE + WATER_LEVEL*RayFromAbove(k);
+        vec2 x = FloorHit(PARTS*id + ivec2(i, j));
         bounds = vec4(min(bounds.xy, x), max(bounds.zw, x));
     }
     return bounds;
@@ -110,8 +124,13 @@ void mainImage( out vec4 o, in vec2 fragCoord )
     InitGrid(R);
     ivec2 p = ivec2(fragCoord);
     o = vec4(0.0);
-    if(p.x >= SHARP_COLUMN + VOLUMES || p.y >= 4*VOLUMES) return;
+    if(p.x >= AREA_COLUMN + PARTS*VOLUMES || p.y >= 4*VOLUMES) return;
     if(p.x <= PARTS*VOLUMES && p.y <= PARTS*VOLUMES) o = vec4(RayFromAbove(p), RayFromAbove(p + ivec2(PARTS, 0)));
+    if(p.x >= AREA_COLUMN && p.y < PARTS*VOLUMES)
+    {
+        ivec2 i = p - ivec2(AREA_COLUMN, 0);
+        o = vec4(FloorArea(i), FloorArea(i + ivec2(1, 0)), FloorArea(i + 1), FloorArea(i + ivec2(0, 1)));
+    }
     ivec2 id = p - ivec2(SHARP_COLUMN, 0);
     int part = id.y/VOLUMES;
     id.y %= VOLUMES;

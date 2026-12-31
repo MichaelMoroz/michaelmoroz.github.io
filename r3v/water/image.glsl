@@ -131,8 +131,8 @@ vec2 PointInTriangle(vec3 x, vec3 y, float w)
 }
 
 //light volume at a point on the floor, dir = direction of the camera ray, w = size of the pixel along dir and beside it
-//side = where the point is in it, from 0 = the side with the rays a and d, to 1 = b and c
-float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w, out float side)
+//side = where the point is in it, from the ray a = (0, 0) to c = (1, 1)
+float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w, out vec2 side)
 {
     mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
     vec4 x = rays[0] + (WATER_LEVEL - p.y)*rays[2] - p.x;
@@ -141,15 +141,29 @@ float AnalyticPoint(LightVolume v, vec3 p, vec2 dir, vec2 w, out float side)
     //rotated and squeezed along dir, so that the pixel is round
     float k = w.y/w.x;
     vec4 X = k*(x*dir.x + y*dir.y), Y = y*dir.x - x*dir.y;
-    side = 0.5;
+    side = vec2(0.5);
     float r = 4.0*w.y;
     if(minv(X) > r || maxv(X) < -r || minv(Y) > r || maxv(Y) < -r) return 0.0;
     vec2 dx = vec2(X.y + X.z - X.x - X.w, Y.y + Y.z - Y.x - Y.w);
     vec2 dy = vec2(X.z + X.w - X.x - X.y, Y.z + Y.w - Y.x - Y.y);
     float area = dx.x*dy.y - dx.y*dy.x;
-    side = clamp(0.5 - 2.0*(avg(X)*dy.y - avg(Y)*dy.x)/(area + 1e-12), 0.0, 1.0);
+    vec2 mid = vec2(avg(X), avg(Y));
+    side = clamp(0.5 - 2.0*vec2(mid.x*dy.y - mid.y*dy.x, mid.y*dx.x - mid.x*dx.y)/(area + 1e-12), 0.0, 1.0);
     vec2 light = PointInTriangle(X.xyz, Y.xyz, w.y) + PointInTriangle(X.xzw, Y.xzw, w.y);
     return 2.0*k*light.x/(light.y + 1e-12);
+}
+
+//brightness at a point of a part on the floor, on average it is 1
+//At a corner it only depends on the light around the ray there, so there is no step to the next part
+float Brightness(LightVolume v, vec4 corners, vec2 side)
+{
+    vec2 ac = v.c.xy - v.a.xy + WATER_LEVEL*(v.c.zw - v.a.zw), bd = v.d.xy - v.b.xy + WATER_LEVEL*(v.d.zw - v.b.zw);
+    float area = 0.5*(ac.x*bd.y - ac.y*bd.x)/sqr(VOLUME_SIZE/float(PARTS));
+    
+    //1/area, but not infinite at the folds
+    vec4 light = 1.1*area*corners/(corners*corners + 0.1*area*area + 1e-9);
+    vec2 x = mix(light.xw, light.yz, side.x);
+    return max(1.0 + mix(x.x, x.y, side.y) - avg(light), 0.0);
 }
 
 //all light volumes that hit the floor there, each one split into PARTS x PARTS
@@ -167,12 +181,17 @@ vec3 AnalyticFloor(vec3 p, vec2 dir, vec2 w)
         vec4 bounds = getBounds(ch1, id, WATER_LEVEL);
         float r = 2.0*w.x;
         if(any(lessThan(p.xz + r, bounds.xy)) || any(greaterThan(p.xz - r, bounds.zw))) continue;
-        float light = 0.0, x = 0.0, side;
+        float light = 0.0, x = 0.0;
+        vec2 side;
         loop(j, PARTS*PARTS)
         {
-            float part = AnalyticPoint(getPart(ch1, id, j), p, dir, w, side);
+            LightVolume v = getPart(ch1, id, j);
+            float part = AnalyticPoint(v, p, dir, w, side);
+            if(part == 0.0) continue;
+            ivec2 i = PARTS*id + ivec2(j % PARTS, j/PARTS);
+            part *= Brightness(v, LOAD(ch1, i + ivec2(AREA_COLUMN, 0)), side);
             light += part;
-            x += part*(float(j % PARTS) + side);
+            x += part*(float(j % PARTS) + side.x);
         }
         if(light == 0.0) continue;
         x = VOLUME_SIZE*(float(id.x) + x/(light*float(PARTS))) - LIGHT_SIZE;
@@ -341,7 +360,7 @@ vec3 FloorLight(vec3 p, vec3 rd, float pix)
         //the spot of the beam, and the light that the fog scatters from the beam to the floor
         float len = getLength(b), r = distance(p, b.ro + len*b.rd);
         float light = FOG*PHASE*SpotLight(b.ro - p, b.rd, 0.0, len, false)*Absorption(r, true);
-        float side;
+        vec2 side;
         if(r < 0.1) light += AnalyticPoint(getLaser(i), p, dir, w, side);
         col += b.light*light*Absorption(len, true);
     }
