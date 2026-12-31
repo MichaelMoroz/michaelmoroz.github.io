@@ -1,8 +1,9 @@
-//light rays. xy = where it goes through the surface, zw = how much it moves aside per metre of depth
-//4 of them are a light volume. Above them is a column for each one of the laser: 4 light rays, and the beam in the middle
-//Beside them is how sharp the light volumes are at each layer of the beam list grid, their bounds on the floor, and the area
-//that the light around the 4 rays of each part has on the floor
+//light rays: how much they move aside per metre of depth. A pixel has its light ray and the next one
+//Above them is a column for each light volume of the laser: x, y, dx and dy, and the beam in the middle
+//Beside them is how sharp the light volumes from above are at each layer of the beam list grid, their bounds on the floor, the area
+//that the light around the 4 rays of each part has on the floor, and the light volumes in one pixel each
 
+//xy = where it goes through the surface, zw = how much it moves aside per metre of depth
 vec4 LightRay(vec3 p, vec3 rd)
 {
     vec2 dir = -rd.xz/rd.y;
@@ -61,8 +62,7 @@ Beam TraceLaser(int i, vec2 side)
 //area at the 4 corners of a light volume
 vec4 Area(LightVolume v, float depth)
 {
-    mat4 rays = transpose(mat4(v.a, v.b, v.c, v.d));
-    vec4 x = rays[0] + depth*rays[2], y = rays[1] + depth*rays[3];
+    vec4 x = v.x + depth*v.dx, y = v.y + depth*v.dy;
     return (x.yzwx - x)*(y.wxyz - y) - (y.yzwx - y)*(x.wxyz - x);
 }
 
@@ -77,20 +77,17 @@ float Sharpness(LightVolume v, float depth)
     //the width goes down to 0 at the fold, so this is how far away it is
     float a = minv(area)/VOLUME_SIZE, b = maxv(area)/VOLUME_SIZE;
     float fold = 0.5*a*a/(b - a + 1e-6);
-    vec2 side = LIGHT_SIZE - 0.5*abs(v.a.xy + v.c.xy);
+    vec2 side = LIGHT_SIZE - abs(vec2(avg(v.x), avg(v.y)));
     float edge = min(side.x, side.y);
     return max(1.0 - smoothstep(0.01, 0.05, fold/BEAM_VOXEL.x), 1.0 - smoothstep(0.5, 2.5, edge/VOLUME_SIZE));
 }
 
 LightVolume TraceVolume(ivec2 id)
 {
-    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE, y = x + VOLUME_SIZE;
-    LightVolume v;
-    v.a = vec4(x, RayFromAbove(PARTS*id));
-    v.b = vec4(y.x, x.y, RayFromAbove(PARTS*(id + ivec2(1, 0))));
-    v.c = vec4(y, RayFromAbove(PARTS*(id + 1)));
-    v.d = vec4(x.x, y.y, RayFromAbove(PARTS*(id + ivec2(0, 1))));
-    return v;
+    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE;
+    vec2 a = RayFromAbove(PARTS*id), b = RayFromAbove(PARTS*(id + ivec2(1, 0)));
+    vec2 c = RayFromAbove(PARTS*(id + 1)), d = RayFromAbove(PARTS*(id + ivec2(0, 1)));
+    return LightVolume(x.x + VOLUME_SIZE*vec4(0, 1, 1, 0), x.y + VOLUME_SIZE*vec4(0, 0, 1, 1), vec4(a.x, b.x, c.x, d.x), vec4(a.y, b.y, c.y, d.y));
 }
 
 //of 4 layers of the beam list grid
@@ -119,13 +116,30 @@ vec4 FloorBounds(ivec2 id)
     return bounds;
 }
 
+//middle of 4 colors, the first two are only one beam
+Beam TraceGlow(int i)
+{
+    if(i < 2) return TraceLaser(i, vec2(0.0));
+    Beam b = TraceLaser(4*i - 6, vec2(0.0));
+    range(j, 1, 3)
+    {
+        Beam c = TraceLaser(4*i - 6 + j, vec2(0.0));
+        b.ro += c.ro;
+        b.rd += c.rd;
+        b.light += c.light;
+    }
+    b.ro *= 0.25;
+    b.rd = normalize(b.rd);
+    return b;
+}
+
 void mainImage( out vec4 o, in vec2 fragCoord )
 {
     InitGrid(R);
     ivec2 p = ivec2(fragCoord);
     o = vec4(0.0);
-    if(p.x >= AREA_COLUMN + PARTS*VOLUMES || p.y >= 4*VOLUMES) return;
-    if(p.x <= PARTS*VOLUMES && p.y <= PARTS*VOLUMES) o = vec4(RayFromAbove(p), RayFromAbove(p + ivec2(PARTS, 0)));
+    if(p.x >= AREA_COLUMN + PARTS*VOLUMES || p.y >= (PARTS + 1)*VOLUMES) return;
+    if(p.x <= PARTS*VOLUMES && p.y <= PARTS*VOLUMES) o = vec4(RayFromAbove(p), RayFromAbove(p + ivec2(1, 0)));
     if(p.x >= AREA_COLUMN && p.y < PARTS*VOLUMES)
     {
         ivec2 i = p - ivec2(AREA_COLUMN, 0);
@@ -139,14 +153,32 @@ void mainImage( out vec4 o, in vec2 fragCoord )
         if(part < 3) o = LayerSharpness(TraceVolume(id), float(3*part));
         if(part == 3) o = FloorBounds(id);
     }
+    if(p.x >= AREA_COLUMN && p.x < MIDDLE_COLUMN + VOLUMES && p.y >= VOLUME_ROW)
+    {
+        id = p - ivec2(AREA_COLUMN, VOLUME_ROW);
+        bool isMiddle = id.x >= VOLUMES;
+        if(isMiddle) id.x -= VOLUMES;
+        LightVolume v = TraceVolume(id);
+        vec4 x = v.x + WATER_LEVEL*v.dx, y = v.y + WATER_LEVEL*v.dy;
+        x -= avg(x);
+        y -= avg(y);
+        o = isMiddle ? vec4(avg(v.dx), avg(v.dy), sqrt(maxv(x*x + y*y)), 0) : packVolume(v.dx, v.dy);
+    }
     int row = p.y - LASER_ROW;
-    if(p.x >= LASERS || row < 0 || row > 6) return;
+    if(p.x >= LASERS + GLOWS || row < 0 || row > 6) return;
     
-    vec2 side = vec2(0.0);
-    if(row < 4) side = vec2(row == 1 || row == 2 ? 1.0 : -1.0, row >= 2 ? 1.0 : -1.0);
-    Beam b = TraceLaser(p.x, side);
-    if(row < 4) o = LightRay(b.ro, b.rd);
+    Beam b;
+    if(p.x < LASERS) b = TraceLaser(p.x, vec2(0.0));
+    else b = TraceGlow(p.x - LASERS);
     if(row == 4) o.xyz = b.ro;
     if(row == 5) o.xyz = b.rd;
     if(row == 6) o = vec4(b.light, b.inWater);
+    if(row > 3 || p.x >= LASERS) return;
+    
+    //x, y, dx or dy of the light volume
+    loop(i, 4)
+    {
+        b = TraceLaser(p.x, vec2(i == 1 || i == 2 ? 1.0 : -1.0, i >= 2 ? 1.0 : -1.0));
+        o[i] = LightRay(b.ro, b.rd)[row];
+    }
 }

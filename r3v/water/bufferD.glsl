@@ -49,9 +49,9 @@ vec3 Glow(vec3 p, bool isFloor)
 {
     vec3 col = vec3(0.0);
     bool mirror = p.y > WATER_LEVEL;
-    loop(i, LASERS)
+    loop(i, GLOWS)
     {
-        Beam b = getBeam(ch1, i);
+        Beam b = getBeam(ch1, LASERS + i);
         if(!b.inWater) continue;
         float s = dot(p - b.ro, b.rd), h = distance(p, b.ro + s*b.rd);
         float len = getLength(b);

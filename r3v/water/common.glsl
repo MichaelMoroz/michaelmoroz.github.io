@@ -31,7 +31,8 @@
 //            Their integral along the camera ray has a closed form, AnalyticVolume, so there are no samples and no noise
 //The light volumes are in a secondary grid, the beam list grid. A voxel only lists the ones that are too sharp for it,
 //so the ones at a fold, and at the edge of the light. All others are in the linear function of the voxel
-//The laser is one light volume for each color, and is visible everywhere, so it doesn't need a list
+//The laser is one light volume for each color. How much of its light the camera ray gets, and where, is the same in all voxels,
+//so LaserAlongRay finds that before the loop, and each voxel adds its part of it with its own fog
 //
 //Buffer A: camera, laser, waves
 //Buffer B: light rays, 4 of them are a light volume
@@ -72,9 +73,9 @@
 #define LIGHT_SIZE 0.7
 
 //the light from above is VOLUMES x VOLUMES light volumes. On the floor each one is split into PARTS x PARTS
-#define VOLUMES 60
+#define VOLUMES 45
 #define VOLUME_SIZE (2.0*LIGHT_SIZE/float(VOLUMES))
-#define PARTS 3
+#define PARTS 4
 //pixels of the wave simulation, one for each light ray, and some more around them
 #define WAVE_RES (PARTS*VOLUMES + 60)
 //half of the width of the waves. The water can't tilt at the walls, so the edges of the light would always stay straight there
@@ -85,15 +86,20 @@
 //the laser: the beam, its reflection, and a light volume for each color of the refracted one
 #define COLORS 16
 #define LASERS (2 + COLORS)
+//the glow around the laser: the beam, its reflection, and one for each 4 colors. In Buffer B they are beside the others
+#define GLOWS (2 + COLORS/4)
 //rows of Buffer B with the laser, above the light from above
 #define LASER_ROW (PARTS*VOLUMES + 2)
 //columns of Buffer B with how sharp the light volumes are and their bounds on the floor, beside the light from above
 #define SHARP_COLUMN (PARTS*VOLUMES + 2)
 //columns of Buffer B with how large the light gets on the floor, beside that
 #define AREA_COLUMN (SHARP_COLUMN + VOLUMES)
+//above that are the light volumes, one pixel for each, and beside them the light rays in the middle of them
+#define VOLUME_ROW (PARTS*VOLUMES)
+#define MIDDLE_COLUMN (AREA_COLUMN + VOLUMES)
 
 //beam list grid
-#define beams3d vec3(52, 52, 10)
+#define beams3d vec3(36, 36, 10)
 //pixels with the list of a voxel, there are 8 light volumes in each. MAX_LIST_SIZE only if the buffer is large enough
 //after the last layer is the floor. It is visible directly, so its lists have all of the light volumes
 #define MAX_LIST_SIZE 16
@@ -118,12 +124,13 @@ const float CamP = 0.,     //camera position
 
 #define get(i) LOAD(ch0, ivec2(i,0))
 
-vec2 size2d;
+vec2 size2d, columns; //size of the buffers, and how many layers of both grids are beside each other
 int listSize, floorListSize;
 
 void InitGrid(vec2 iR)
 {
     size2d = iR;
+    columns = floor(size2d.x/vec2(beams3d.x, grid3d.x));
     
     //the lists use the space that is left
     ivec2 layers = ivec2(size2d/beams3d.xy);
@@ -383,8 +390,8 @@ float HitWater(sampler2D ch, vec2 x, vec3 rd, float ior, out vec3 refl, out vec3
 
 vec2 dim2from3(vec3 p3d, vec3 size3d)
 {
-    float n = floor(size2d.x/size3d.x);
-    return vec2(mod(p3d.z, n), floor(p3d.z/n))*size3d.xy + p3d.xy;
+    float n = size3d == beams3d ? columns.x : columns.y, y = floor((p3d.z + 0.5)/n);
+    return vec2(p3d.z - n*y, y)*size3d.xy + p3d.xy;
 }
 
 vec3 dim3from2(vec2 p2d, vec3 size3d)
@@ -406,23 +413,7 @@ vec4 trilinear(sampler2D ch, vec3 p3d, vec3 size3d)
     return mix(voxel(ch, vec3(p3d.xy, floor(p3d.z)), size3d), voxel(ch, vec3(p3d.xy, ceil(p3d.z)), size3d), fract(p3d.z));
 }
 
-// --- DDA ---
-
-struct VoxelRayProps
-{
-    vec3 rayInv;
-    vec3 rayMask;
-    vec3 rayStep;
-};
-
-VoxelRayProps CreateVoxelRayProps(vec3 rd)
-{
-    VoxelRayProps props;
-    props.rayInv = sign(rd) / max(abs(rd), vec3(1e-6));
-    props.rayMask = step(vec3(0.0), rd);
-    props.rayStep = props.rayMask * 2.0 - 1.0;
-    return props;
-}
+// --- beam list grid ---
 
 //integers = centers of the voxels. The first layer is at the surface and the last one at the floor
 #define BEAM_VOXEL vec3(2.0*(LIGHT_SIZE + REACH)/beams3d.xy, WATER_LEVEL/(beams3d.z - 1.0))
@@ -454,33 +445,38 @@ vec3 GridFloor(sampler2D ch, vec3 p)
 
 // --- light volumes ---
 
-//4 light rays. xy = where it goes through the surface, zw = how much it moves aside per metre of depth
+//4 light rays. x and y = where they go through the surface, dx and dy = how much they move aside per metre of depth
 struct LightVolume
 {
-    vec4 a, b, c, d;
+    vec4 x, y, dx, dy;
 };
 
-//light volume number id from above. A pixel has its light ray, and the one at the other side of the light volume, so it only needs 2
+//how much the light rays move aside is less than 0.25, see REACH. So each one is 2 numbers of 16 bits
+vec4 packVolume(vec4 dx, vec4 dy)
+{
+    return uintBitsToFloat(uvec4(round(131070.0*(dx + 0.25))) + (uvec4(round(131070.0*(dy + 0.25))) << 16));
+}
+
+//light volume number id from above
 LightVolume getVolume(sampler2D ch, ivec2 id)
 {
-    vec4 p = LOAD(ch, PARTS*id), q = LOAD(ch, PARTS*id + ivec2(0, PARTS));
-    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE, y = x + VOLUME_SIZE;
-    return LightVolume(vec4(x, p.xy), vec4(y.x, x.y, p.zw), vec4(y, q.zw), vec4(x.x, y.y, q.xy));
+    uvec4 v = floatBitsToUint(LOAD(ch, ivec2(AREA_COLUMN, VOLUME_ROW) + id));
+    vec2 x = VOLUME_SIZE*vec2(id) - LIGHT_SIZE;
+    vec4 dx = vec4(v & 65535u)/131070.0 - 0.25, dy = vec4(v >> 16)/131070.0 - 0.25;
+    return LightVolume(x.x + VOLUME_SIZE*vec4(0, 1, 1, 0), x.y + VOLUME_SIZE*vec4(0, 0, 1, 1), dx, dy);
 }
 
-//part i of PARTS x PARTS
-LightVolume getPart(sampler2D ch, ivec2 id, int i)
+//the light ray in the middle of light volume number id: xy = how much it moves aside, z = radius of a circle around all of them on the floor
+vec3 getMiddle(sampler2D ch, ivec2 id) { return LOAD(ch, ivec2(MIDDLE_COLUMN, VOLUME_ROW) + id).xyz; }
+
+//part i of PARTS x PARTS. A pixel has its light ray and the next one
+LightVolume getPart(sampler2D ch, ivec2 id, ivec2 i)
 {
-    ivec2 p = PARTS*id + ivec2(i % PARTS, i/PARTS);
+    ivec2 p = PARTS*id + i;
     vec2 x = VOLUME_SIZE/float(PARTS)*vec2(p) - LIGHT_SIZE, y = x + VOLUME_SIZE/float(PARTS);
-    LightVolume v;
-    v.a = vec4(x, LOAD(ch, p).xy);
-    v.b = vec4(y.x, x.y, LOAD(ch, p + ivec2(1, 0)).xy);
-    v.c = vec4(y, LOAD(ch, p + 1).xy);
-    v.d = vec4(x.x, y.y, LOAD(ch, p + ivec2(0, 1)).xy);
-    return v;
+    vec4 a = LOAD(ch, p), d = LOAD(ch, p + ivec2(0, 1));
+    return LightVolume(vec4(x.x, y.x, y.x, x.x), vec4(x.y, x.y, y.y, y.y), vec4(a.xz, d.zx), vec4(a.yw, d.wy));
 }
-
 
 //smallest square around all rays of light volume number id at some depth, xy = min, zw = max
 vec4 getBounds(sampler2D ch, ivec2 id, float depth)
@@ -494,7 +490,7 @@ vec4 getBounds(sampler2D ch, ivec2 id, float depth)
 //Both are interpolated between the layers, so together they are always all of the light
 float getSharpness(sampler2D ch, ivec2 id, float z)
 {
-    int i = min(int(z)/3, 2); //a pixel has 4 layers, the last one is also the first one of the next pixel
+    int i = int(min(z/3.0, 2.0)); //a pixel has 4 layers, the last one is also the first one of the next pixel
     vec4 sharp = LOAD(ch, ivec2(SHARP_COLUMN, i*VOLUMES) + id);
     return dot(sharp, max(1.0 - abs(z - float(3*i) - vec4(0, 1, 2, 3)), 0.0));
 }
@@ -503,15 +499,10 @@ float getSharpness(sampler2D ch, ivec2 id, float z)
 //Both slopes are in one number, and its sign is if the voxel has a list
 float packSlope(vec2 slope, bool hasList)
 {
-    vec2 k = round(500.0*clamp(slope, -2.0, 2.0) + 1000.0);
-    return (k.x + 2048.0*k.y + 1.0)*(hasList ? 1.0 : -1.0);
+    return (hasList ? 1.0 : -1.0)*uintBitsToFloat(packHalf2x16(clamp(slope, -2.0, 2.0) + 3.0));
 }
 
-vec2 unpackSlope(float w)
-{
-    int k = int(abs(w)) - 1;
-    return (vec2(k & 2047, k >> 11) - 1000.0)/500.0;
-}
+vec2 unpackSlope(float w) { return unpackHalf2x16(floatBitsToUint(abs(w))) - 3.0; }
 
 vec4 LinearLight(sampler2D ch, vec3 v, vec2 x)
 {
@@ -534,24 +525,18 @@ vec4 VoxelLight(sampler2D ch, vec3 p)
 #define NO_VOLUME 4095
 
 int volumeNumber(ivec2 id) { return id.x + 64*id.y; }
+ivec2 getNumber(int n) { return ivec2(n & 63, n >> 6); }
 
+//the first 4 are the lower half of each number
 vec4 packList(int k[8])
 {
-    return vec4(k[0] + 4096*k[1], k[2] + 4096*k[3], k[4] + 4096*k[5], k[6] + 4096*k[7]);
-}
-
-//number i in the list, false if there is none
-bool unpackList(vec4 list, int i, out ivec2 id)
-{
-    int k = (int(list[i >> 1]) >> 12*(i & 1)) & 4095;
-    id = ivec2(k & 63, k >> 6);
-    return k != NO_VOLUME;
+    return vec4(k[0] + 4096*k[4], k[1] + 4096*k[5], k[2] + 4096*k[6], k[3] + 4096*k[7]);
 }
 
 //the lists are behind the layers with the smooth light
-vec4 getList(sampler2D ch, vec3 p, int i)
+ivec4 getList(sampler2D ch, vec3 p, int i)
 {
-    return LOAD(ch, dim2from3(vec3(p.xy, beams3d.z + float(listSize)*p.z + float(i)), beams3d));
+    return ivec4(LOAD(ch, dim2from3(vec3(p.xy, beams3d.z + float(listSize)*p.z + float(i)), beams3d)));
 }
 
 // --- laser ---
@@ -565,7 +550,7 @@ struct Beam
     bool inWater;
 };
 
-//each one is a column in Buffer B: 4 light rays, then the beam
+//each one is a column in Buffer B: the light volume, then the beam
 Beam getBeam(sampler2D ch, int i)
 {
     vec4 ro = LOAD(ch, vec2(i, LASER_ROW + 4));
