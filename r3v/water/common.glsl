@@ -292,10 +292,11 @@ vec3 LightColor(float x)
     return LIGHT*mix(vec3(1.0), spectrum(getWavelength(x)), RAINBOW);
 }
 
-//light from above in the mist, before the waves. Its edge is blurred by w
-vec3 LightAbove(vec3 p, float w)
+//light from above in the mist, before the waves. Average of a part of a ray, p = its middle, w = its size along x and z
+vec3 LightAbove(vec3 p, vec2 w)
 {
     vec2 edge = clamp((LIGHT_SIZE - abs(p.xz))/w + 0.5, 0.0, 1.0);
+    if(edge.x*edge.y == 0.0) return vec3(0.0);
     return edge.x*edge.y*LightColor(p.x);
 }
 
@@ -348,30 +349,32 @@ vec3 WaveNormal(sampler2D ch, vec2 x)
     return normalize(vec3(-hx, 2.0*dx.x, -hy));
 }
 
-//first intersection with the waves close to the surface at td
-float iWater(sampler2D ch, vec3 ro, vec3 rd, float td)
+//first intersection with the waves after mint
+float iWater(sampler2D ch, vec3 ro, vec3 rd, float mint)
 {
-    const int steps = 8;
-    float deltat = min(0.12/abs(rd.y), 1.0)/float(steps);
-    float t = max(td - 0.5*float(steps)*deltat, 0.0), last = 0.0;
-    loop(i, steps + 1)
+    //starts 0.2 above, the waves are not higher. The steps are long if the ray is far from the waves
+    float side = sign(-rd.y), speed = 1.0/(abs(rd.y) + 0.5*length(rd.xz));
+    float td = min((WATER_LEVEL - ro.y)/rd.y, MAX_DIST);
+    float t = max(td - min(0.2/abs(rd.y), 1.5), mint), dt = 0.0, last = 0.0;
+    loop(i, 32)
     {
         vec3 p = ro + t*rd;
-        float h = (p.y - WATER_LEVEL - WaveHeight(ch, p.xz))*sign(-rd.y);
-        if(h < 0.0) return i == 0 ? t : t - deltat*h/(h - last);
+        float h = (p.y - WATER_LEVEL - WaveHeight(ch, p.xz))*side;
+        if(h < 0.0) return t - dt*h/(h - last);
         last = h;
-        t += deltat;
+        dt = max(h*speed, 0.03);
+        t += dt;
     }
-    return td;
+    return t;
 }
 
 //splits a ray into a reflected and a refracted one, returns how much is reflected
-float HitWater(sampler2D ch, vec2 x, vec3 rd, float ior, out vec3 refl, out vec3 refr)
+float HitWater(vec3 normal, vec3 rd, float ior, out vec3 refl, out vec3 refr)
 {
     //side = where the ray comes from, 1 = above the water
     float side = rd.y < 0.0 ? 1.0 : -1.0;
     float eta = rd.y < 0.0 ? 1.0/ior : ior;
-    vec3 n = side*WaveNormal(ch, x);
+    vec3 n = side*normal;
     n = normalize(n - rd*max(dot(n, rd) + 0.02, 0.0));
     refl = reflect(rd, n);
     refr = refract(rd, n, eta);

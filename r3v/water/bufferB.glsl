@@ -15,7 +15,7 @@ vec2 RayFromAbove(ivec2 i)
 {
     vec2 x = VOLUME_SIZE/float(PARTS)*vec2(i) - LIGHT_SIZE;
     vec3 refl, refr;
-    HitWater(ch0, x, vec3(0, -1, 0), DispersionLaw(getWavelength(x.x)), refl, refr);
+    HitWater(WaveNormal(ch0, x), vec3(0, -1, 0), DispersionLaw(getWavelength(x.x)), refl, refr);
     vec2 dir = -refr.xz/refr.y;
     return dir/max(length(dir)*WATER_LEVEL/REACH, 1.0);
 }
@@ -54,7 +54,7 @@ Beam TraceLaser(int i, vec2 side)
     
     //each color goes from one wavelength to the next
     float w = i == 1 ? 0.5 : mix(0.05, 0.95, (float(i) - 1.5 + 0.5*side.x)/float(COLORS));
-    float kS = HitWater(ch0, ro.xz, rd, DispersionLaw(w), refl, refr);
+    float kS = HitWater(WaveNormal(ch0, ro.xz), rd, DispersionLaw(w), refl, refr);
     if(i == 1) return Beam(ro, refl, kS*light, inWater);
     return Beam(ro, refr, (1.0 - kS)*light*spectrum(w)/float(COLORS), !inWater);
 }
